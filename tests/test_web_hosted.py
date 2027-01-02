@@ -29,6 +29,7 @@ from test_snapshot_source import (
     _build_live_payloads,
     _load_manifest,
     _r2_objects_from_dir,
+    _rewrite_core,
     _write_live_snapshot,
 )
 from test_web_isolation import (
@@ -51,7 +52,7 @@ from test_web_isolation import (
 )
 
 from portfolio_dashboard import index_members
-from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR
+from portfolio_dashboard.backend.export import DEMO_SNAPSHOT_DIR, SNAPSHOT_SCHEMA
 from portfolio_dashboard.identity.firebase import FirebaseSessions
 from portfolio_dashboard.snapshot_source import (
     MANIFEST_TTL_SECONDS,
@@ -93,6 +94,7 @@ _ALL_ENV_KEYS = (
     "FIREBASE_AUTH_EMULATOR_HOST",
     "DEPOT_WEB_HOST",
     "DEPOT_WEB_PORT",
+    "PORT",
 )
 
 
@@ -290,6 +292,36 @@ def test_snapshot_dir_pointing_at_demo_snapshot_still_requires_sign_in(hosted_en
     assert client.get("/api/depot").status_code == 200
 
 
+@pytest.mark.parametrize("schema", [SNAPSHOT_SCHEMA, SNAPSHOT_SCHEMA - 1])
+def test_hosted_reader_opens_current_and_previous_snapshot_schema(hosted_env, schema):
+    """#508 AC6: owner can read a synthetic snapshot before and after the writer update."""
+    if schema != SNAPSHOT_SCHEMA:
+        _rewrite_core(hosted_env["snapshot_dir"], lambda conn: None, schema=schema)
+    client = _client(web_hosted.build_app(hosted_env["dir"]), _TREE)
+    _sign_in(client, _TREE, _OWNER)
+    status = client.get("/api/status")
+    assert status.status_code == 200 and status.json()["snapshot_schema"] == schema
+    depot = client.get("/api/depot")
+    assert depot.status_code == 200 and _HOLDING in depot.text
+
+
+def test_hosted_health_is_public_when_storage_is_offline(hosted_env):
+    """#508 AC5: an HTTP probe bypasses the provider and storage and gets a fixed body."""
+    storage = hosted_env["r2_client"]
+    storage.offline = True
+    app = web_hosted.build_app(hosted_env["r2"] | {"APP_AUTH_TLS_PROXY": "1"})
+    with TestClient(app, base_url="http://probe.example.test", client=("203.0.113.5", 42000)) as client:
+        health = client.get("/health", headers={"Cookie": f"{_TREE_SESSION}=synthetic-cookie"})
+    assert health.status_code == 200
+    assert health.content == b"ok"
+    assert health.headers["content-type"] == "text/plain; charset=utf-8"
+    assert health.headers["cache-control"] == "private, no-store"
+    assert "set-cookie" not in health.headers
+    assert storage.calls == []
+    hosted_env["provider"].sdk.verify_session_cookie.assert_not_called()
+    assert not hosted_env["identity_dir"].exists()
+
+
 def test_owner_signs_in_and_reads_depot_from_synthetic_r2(hosted_env):
     """AC3: owner authenticates via synthetic provider and reads ``/api/depot`` from synthetic R2."""
     app = web_hosted.build_app(hosted_env["r2"])
@@ -482,6 +514,28 @@ def test_cli_flags_and_uvicorn_disable_proxy_headers(hosted_env, monkeypatch):
     assert kwargs["proxy_headers"] is False
     assert kwargs["access_log"] is False and kwargs["ws"] == "none"
     assert kwargs["host"] == "127.0.0.1" and kwargs["port"] == 8505
+
+
+@pytest.mark.parametrize(("args", "environ", "expected"), [
+    ([], {}, 8505),
+    ([], {"PORT": "18085"}, 18085),
+    ([], {"PORT": "18085", "DEPOT_WEB_PORT": "18086"}, 18086),
+    (["--port", "18087"], {"PORT": "18085", "DEPOT_WEB_PORT": "18086"}, 18087),
+])
+def test_hosted_cli_supports_platform_port(args, environ, expected):
+    """Prefer the existing CLI and deployment settings over the platform port."""
+    assert web_hosted.parse_cli(args, environ)[1] == expected
+
+
+@pytest.mark.parametrize("invalid", [_SECRET_SENTINEL, "0", "65536"])
+def test_invalid_platform_port_names_setting_without_value(invalid, capsys):
+    """Malformed or out-of-range platform port values fail closed."""
+    with pytest.raises(SystemExit) as exc:
+        web_hosted.parse_cli([], {"PORT": invalid})
+    assert exc.value.code == 2
+    stderr = capsys.readouterr().err
+    assert "Hosted-Konfiguration ungültig: PORT." in stderr
+    assert invalid not in stderr
 
 
 def test_documented_route_table_matches_hosted_app(hosted_env):

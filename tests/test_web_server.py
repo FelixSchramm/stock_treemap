@@ -290,7 +290,10 @@ def test_hosted_public_shell_and_default_private_route_inventory(hosted, monkeyp
     }
     permitted = {("GET", f"/static/{name}") for name in public_files} | {
         ("GET", "/"), ("GET", "/api/auth/session"), ("POST", "/api/auth/session"), ("POST", "/api/auth/logout"),
+        ("GET", "/health"),
     }
+    for client in (anonymous, member):
+        assert _private(client.get("/health"), 200).text == "ok"
     for path in public_files:
         _private(anonymous.get(f"/static/{path}"), 200)
     inventory = {
