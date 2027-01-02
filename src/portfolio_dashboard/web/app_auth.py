@@ -30,6 +30,7 @@ _COOKIE_OPTIONS = {"secure": True, "httponly": True, "samesite": "lax", "path": 
 _BOOTSTRAP_TTL = timedelta(minutes=10)
 _SESSION_TTL = timedelta(hours=8)
 _MAX_RECORDS = 1024  # Separate limits prevent anonymous bootstraps evicting signed-in users.
+_MAX_SESSIONS_PER_ACCOUNT = 3  # One account can only replace its own oldest sessions.
 _MAX_BODY_BYTES = 16 * 1024
 _PRIVATE = {"Cache-Control": "private, no-store"}
 _FORBIDDEN = "Herkunfts- oder CSRF-Prüfung fehlgeschlagen."
@@ -216,11 +217,49 @@ class _AuthRuntime:
         record = self._records[name].get(handle)
         return record if record is not None and record.expires_at > self._clock() else None
 
-    def _remember(self, name: str, handle: str, record: _BrowserSession) -> None:
-        """Bound each session pool while the caller holds the lock."""
+    def _remember(
+        self, name: str, handle: str, record: _BrowserSession, *, replacing: str = "",
+    ) -> None:
+        """Bound each pool while the caller holds the lock without evicting other accounts."""
         pool = self._records[name]
-        if len(pool) >= _MAX_RECORDS:
-            pool.popitem(last=False)
+        if name != self._session_cookie or record.user is None:
+            if len(pool) >= _MAX_RECORDS:
+                pool.popitem(last=False)
+            pool[handle] = record
+            return
+        now = self._clock()
+        for key in [key for key, item in pool.items() if item.expires_at <= now]:
+            del pool[key]
+        account_id = record.user.account_id
+        same_replacing = (
+            replacing if replacing in pool and pool[replacing].user.account_id == account_id else ""
+        )
+        same_account = [
+            key for key, item in pool.items()
+            if key != same_replacing and item.user.account_id == account_id
+        ]
+        account_evict = same_account[:max(0, len(same_account) + 1 - _MAX_SESSIONS_PER_ACCOUNT)]
+        projected = len(pool) - len(account_evict) - (1 if same_replacing else 0)
+        owner_evict: list[str] = []
+        if projected >= _MAX_RECORDS:
+            if not record.user.owner:
+                raise HTTPException(503, _UNAVAILABLE)
+            dropped = set(account_evict)
+            if same_replacing:
+                dropped.add(same_replacing)
+            # Evict oldest non-owner sessions first so the owner can still sign in when full.
+            non_owners = [key for key, item in pool.items() if key not in dropped and not item.user.owner]
+            owners = [key for key, item in pool.items() if key not in dropped and item.user.owner]
+            candidates = non_owners + owners
+            while projected >= _MAX_RECORDS and candidates:
+                owner_evict.append(candidates.pop(0))
+                projected -= 1
+        for key in account_evict:
+            del pool[key]
+        for key in owner_evict:
+            del pool[key]
+        if same_replacing:
+            del pool[same_replacing]
         pool[handle] = record
 
     def _principal(self, provider_cookie: str) -> VerifiedIdentity | None:
@@ -329,11 +368,12 @@ class _AuthRuntime:
             if state is AccountState.BLOCKED:
                 raise HTTPException(423, _BLOCKED)
             user = VerifiedUser(account_id, identity, owner, state)
-            self._records[name].pop(handle)
             self._remember(
                 self._session_cookie, new_handle,
                 _BrowserSession(self._clock() + _SESSION_TTL, provider_cookie, user),
+                replacing=handle if name == self._session_cookie else "",
             )
+            self._records[name].pop(handle, None)
 
         response = self._state(self._session_cookie, new_handle, user)
         response.set_cookie(

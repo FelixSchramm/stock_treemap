@@ -714,6 +714,189 @@ def test_bootstrap_capacity_does_not_evict_authenticated_sessions(hosted, monkey
     assert _private(member.get(_STATUS), 200).json()["authenticated"]
 
 
+def _use_live_clock_claims(hosted, extra_subjects=()):
+    """Issue synthetic tokens relative to the injected clock with per-cookie expiry."""
+    allowed = set(extra_subjects) | {_MEMBER, _OWNER}
+    minted = {}
+    original_mint = hosted.sdk.create_session_cookie.side_effect
+
+    def mint(token, **kwargs):
+        """Return a unique synthetic session cookie tied to the mint time."""
+        cookie = f"{original_mint(token, **kwargs)}-{len(minted)}"
+        minted[cookie] = (token.split(".")[2], hosted.clock())
+        return cookie
+
+    def claims(value, *, app, check_revoked):
+        """Return synthetic claims with mint-time auth_time and eight-hour expiry."""
+        assert check_revoked and app.project_id == _PROJECT
+        if value in minted:
+            subject, issued = minted[value]
+            issuer = f"https://session.firebase.google.com/{_PROJECT}"
+        else:
+            _, kind, subject = value.split(".")
+            assert kind == "id"
+            issued = hosted.clock()
+            issuer = _ISSUER
+        if subject not in allowed:
+            raise ValueError(f"Synthetic rejected token {value}")
+        return {
+            "iss": issuer, "aud": _PROJECT, "sub": subject,
+            "auth_time": int(issued.timestamp()), "exp": int((issued + timedelta(hours=8)).timestamp()),
+            "email_verified": True, "firebase": {"sign_in_provider": "password"},
+            "email": f"{subject}@example.test",
+        }
+
+    hosted.sdk.create_session_cookie.side_effect = mint
+    hosted.sdk.verify_id_token.side_effect = claims
+    hosted.sdk.verify_session_cookie.side_effect = claims
+
+
+def _session_pool(application):
+    """Return the active runtime's session pool dictionary for capacity assertions."""
+    runtime = application.state.app_auth
+    return runtime._records[runtime._session_cookie]
+
+
+def test_other_account_sign_ins_cannot_evict_the_owner(hosted, monkeypatch):
+    """#680 AC1: repeated sign-ins by one account never evict the owner's session."""
+    monkeypatch.setattr(app_auth, "_MAX_SESSIONS_PER_ACCOUNT", 3)
+    monkeypatch.setattr(app_auth, "_MAX_RECORDS", 4)
+    application = hosted.app()
+    owner = hosted.client(application)
+    _sign_in(owner, _OWNER)
+    for _ in range(10):
+        _sign_in(hosted.client(application), _MEMBER)
+    assert _private(owner.get(_STATUS), 200).json()["authenticated"] is True
+    assert len(_session_pool(application)) == 4
+
+
+def test_fourth_sign_in_replaces_only_that_accounts_oldest_session(hosted, monkeypatch):
+    """#680 AC2: the fourth sign-in ends only the oldest session of the same account."""
+    monkeypatch.setattr(app_auth, "_MAX_SESSIONS_PER_ACCOUNT", 3)
+    application = hosted.app()
+    owner = hosted.client(application)
+    _sign_in(owner, _OWNER)
+    browsers = [hosted.client(application) for _ in range(4)]
+    for browser in browsers[:3]:
+        _sign_in(browser, _MEMBER)
+    _sign_in(browsers[3], _MEMBER)
+    assert _private(browsers[0].get(_STATUS), 200).json()["authenticated"] is False
+    for browser in browsers[1:]:
+        assert _private(browser.get(_STATUS), 200).json()["authenticated"] is True
+    assert _private(owner.get(_STATUS), 200).json()["authenticated"] is True
+
+
+def test_expired_sessions_are_removed_before_active_ones_when_pool_is_full(hosted, monkeypatch):
+    """#680 AC3: expired entries are evicted before any active session across accounts."""
+    subjects = [f"synthetic-u{i}" for i in range(4)]
+    _use_live_clock_claims(hosted, subjects)
+    monkeypatch.setattr(app_auth, "_MAX_RECORDS", 3)
+    monkeypatch.setattr(app_auth, "_MAX_SESSIONS_PER_ACCOUNT", 3)
+    application = hosted.app()
+    clients = [hosted.client(application) for _ in subjects]
+    _sign_in(clients[0], subjects[0])
+    hosted.clock.return_value = _NOW + timedelta(hours=4)
+    _sign_in(clients[1], subjects[1])
+    _sign_in(clients[2], subjects[2])
+    hosted.clock.return_value = _NOW + timedelta(hours=8, minutes=1)
+    _sign_in(clients[3], subjects[3])
+    assert _private(clients[0].get(_STATUS), 200).json()["authenticated"] is False
+    for client in clients[1:]:
+        assert _private(client.get(_STATUS), 200).json()["authenticated"] is True
+    assert len(_session_pool(application)) == 3
+
+
+def test_expired_session_of_same_account_is_dropped_before_active_one(hosted, monkeypatch):
+    """#680 AC3: an account's expired session is purged before its oldest active session."""
+    _use_live_clock_claims(hosted)
+    monkeypatch.setattr(app_auth, "_MAX_SESSIONS_PER_ACCOUNT", 3)
+    monkeypatch.setattr(app_auth, "_MAX_RECORDS", 10)
+    application = hosted.app()
+    browsers = [hosted.client(application) for _ in range(4)]
+    _sign_in(browsers[0], _MEMBER)
+    hosted.clock.return_value = _NOW + timedelta(hours=4)
+    _sign_in(browsers[1], _MEMBER)
+    _sign_in(browsers[2], _MEMBER)
+    hosted.clock.return_value = _NOW + timedelta(hours=8, minutes=1)
+    _sign_in(browsers[3], _MEMBER)
+    assert _private(browsers[0].get(_STATUS), 200).json()["authenticated"] is False
+    for browser in browsers[1:]:
+        assert _private(browser.get(_STATUS), 200).json()["authenticated"] is True
+    assert len(_session_pool(application)) == 3
+
+
+def test_many_accounts_cannot_grow_the_session_pool_past_limit(hosted, monkeypatch):
+    """#680 AC3/AC4: once active accounts fill the pool, further non-owner sign-ins get 503."""
+    subjects = [f"synthetic-m{i}" for i in range(6)]
+    _use_live_clock_claims(hosted, subjects)
+    monkeypatch.setattr(app_auth, "_MAX_RECORDS", 3)
+    monkeypatch.setattr(app_auth, "_MAX_SESSIONS_PER_ACCOUNT", 3)
+    application = hosted.app()
+    active = []
+    for subject in subjects[:3]:
+        browser = hosted.client(application)
+        _sign_in(browser, subject)
+        active.append(browser)
+    for subject in subjects[3:]:
+        browser = hosted.client(application)
+        csrf = _private(browser.get(_STATUS), 200).json()["csrf_token"]
+        refused = _private(_exchange(browser, csrf, subject), 503)
+        assert refused.json() == {"detail": app_auth._UNAVAILABLE}
+        assert _SESSION not in browser.cookies
+        assert _private(browser.get(_STATUS), 200).json()["csrf_token"] == csrf
+    assert len(_session_pool(application)) == 3
+    for browser in active:
+        assert _private(browser.get(_STATUS), 200).json()["authenticated"] is True
+
+
+def test_full_pool_refuses_other_accounts_but_allows_owner_and_own_rotation(hosted, monkeypatch):
+    """#680 AC4: a full pool refuses extra non-owner sessions while letting the owner sign in."""
+    subjects = [f"synthetic-o{i}" for i in range(4)]
+    _use_live_clock_claims(hosted, subjects)
+    monkeypatch.setattr(app_auth, "_MAX_RECORDS", 3)
+    monkeypatch.setattr(app_auth, "_MAX_SESSIONS_PER_ACCOUNT", 3)
+    application = hosted.app()
+    clients = [hosted.client(application) for _ in subjects[:3]]
+    for client, subject in zip(clients, subjects[:3], strict=True):
+        _sign_in(client, subject)
+
+    # An existing non-owner cannot open an extra session when the pool is full.
+    second = hosted.client(application)
+    csrf = _private(second.get(_STATUS), 200).json()["csrf_token"]
+    _private(_exchange(second, csrf, subjects[0]), 503)
+    assert _SESSION not in second.cookies
+
+    # A different account submitting over an existing session does not drop that session on 503.
+    c0_csrf = _private(clients[0].get(_STATUS), 200).json()["csrf_token"]
+    _private(_exchange(clients[0], c0_csrf, subjects[3]), 503)
+    assert _private(clients[0].get(_STATUS), 200).json()["authenticated"] is True
+
+    # Rotating the same account's own session succeeds in place without evicting anyone.
+    _private(_exchange(clients[0], c0_csrf, subjects[0]), 200)
+    assert len(_session_pool(application)) == 3
+    for client in clients:
+        assert _private(client.get(_STATUS), 200).json()["authenticated"] is True
+
+    # The owner can still sign in and evicts only the oldest non-owner session (clients[1]).
+    owner = hosted.client(application)
+    _sign_in(owner, _OWNER)
+    assert _private(owner.get(_STATUS), 200).json()["authenticated"] is True
+    assert _private(owner.get(_STATUS), 200).json()["owner"] is True
+    assert len(_session_pool(application)) == 3
+    assert _private(clients[1].get(_STATUS), 200).json()["authenticated"] is False
+    assert _private(clients[0].get(_STATUS), 200).json()["authenticated"] is True
+    assert _private(clients[2].get(_STATUS), 200).json()["authenticated"] is True
+
+    # A second owner sign-in keeps the first owner session and evicts the next oldest non-owner.
+    owner_two = hosted.client(application)
+    _sign_in(owner_two, _OWNER)
+    assert _private(owner.get(_STATUS), 200).json()["authenticated"] is True
+    assert _private(owner_two.get(_STATUS), 200).json()["authenticated"] is True
+    assert _private(clients[2].get(_STATUS), 200).json()["authenticated"] is False
+    assert _private(clients[0].get(_STATUS), 200).json()["authenticated"] is True
+    assert len(_session_pool(application)) == 3
+
+
 def test_auth_errors_are_private_even_before_routing_and_on_unexpected_failure(hosted, monkeypatch):
     """AC3. Cache protection also covers method errors and unexpected server errors."""
     client = hosted.client()
