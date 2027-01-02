@@ -10,7 +10,9 @@ German message naming the setting without its value.
 
 ``DEPOT_WEB_HOST`` (default ``127.0.0.1``) and ``DEPOT_WEB_PORT`` (default 8505) or
 ``--host`` and ``--port`` choose the listen address. Optional ``--ssl-certfile`` and
-``--ssl-keyfile`` must be passed together. ``proxy_headers`` stays disabled (#506).
+``--ssl-keyfile`` must be passed together. Uvicorn keeps ``proxy_headers=False`` and
+``access_log=False``; with ``APP_AUTH_TLS_PROXY=1`` the app itself reads
+``X-Forwarded-Proto`` and ``X-Forwarded-For`` (for the sign-in limit only).
 """
 
 import argparse
@@ -195,6 +197,7 @@ def build_app(environ: Mapping[str, str] | None = None) -> FastAPI:
         accounts,
         owner_subject=owner_subject,
         owner_only=True,
+        tls_proxy=product.tls_proxy,
     )
     return create_app(source, app_auth=auth)
 
@@ -247,8 +250,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     """
     host, port, tls_kwargs = parse_cli(argv, os.environ)
     app = build_app(os.environ)
-    # Proxy headers stay untrusted until explicitly enabled in #506.
-    uvicorn.run(app, host=host, port=port, proxy_headers=False, **tls_kwargs)
+    # Uvicorn keeps proxy_headers and access logging off; the app reads the two proxy headers itself (#506).
+    uvicorn.run(app, host=host, port=port, proxy_headers=False, access_log=False, **tls_kwargs)
 
 
 if __name__ == "__main__":

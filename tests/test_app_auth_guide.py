@@ -93,7 +93,7 @@ def host(tmp_path, monkeypatch):
     optional = (
         *_HOSTED_SETTINGS,
         "APP_AUTH_FIREBASE_API_KEY", "APP_AUTH_INTRO", "APP_AUTH_SIGN_IN_LABEL",
-        "APP_AUTH_EMPTY_AREA_TEXT",
+        "APP_AUTH_EMPTY_AREA_TEXT", "APP_AUTH_TLS_PROXY",
     )
 
     def build(settings):

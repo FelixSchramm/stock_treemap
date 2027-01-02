@@ -35,6 +35,7 @@ from typing import Annotated, Literal
 
 from fastapi import Body, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, StrictBool
+from starlette._utils import get_route_path
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import FileResponse, JSONResponse, Response
@@ -104,7 +105,7 @@ from portfolio_dashboard.valuation_overview import (
 )
 from portfolio_dashboard.valuation_snapshot import ValuationDetail
 from portfolio_dashboard.web.account_admin import install_account_page
-from portfolio_dashboard.web.app_auth import AppAuth, require_owner
+from portfolio_dashboard.web.app_auth import TLS_PROXY_WRITES, AppAuth, require_owner
 from portfolio_dashboard.web.public_login import install_public_login
 from portfolio_dashboard.web.report_access import (
     INTERNAL_ERROR_MESSAGE,
@@ -233,18 +234,31 @@ def _may_write(request: Request) -> bool:
     return any(address in network for network in WRITERS)
 
 
-class _WriteGuard:
-    """ASGI middleware refusing every ``POST`` that ``_may_write`` does not allow."""
+def _is_tls_proxy_write(request: Request) -> bool:
+    """Allow only the fixed TLS-proxy write list, regardless of peer address."""
+    return (request.method, get_route_path(request.scope)) in TLS_PROXY_WRITES
 
-    def __init__(self, app: ASGIApp) -> None:
+
+class _WriteGuard:
+    """ASGI middleware refusing every ``POST`` that ``_may_write`` or ``proxy_writes`` does not allow."""
+
+    def __init__(
+        self, app: ASGIApp, *, proxy_writes: frozenset[tuple[str, str]] = frozenset(),
+    ) -> None:
         """Wrap the application."""
         self._app = app
+        self._proxy_writes = proxy_writes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Answer 403 before the body is read, or pass the request on."""
         app = self._app
-        if scope["type"] == "http" and scope["method"] == "POST" and not _may_write(Request(scope)):
-            app = JSONResponse({"detail": FORBIDDEN_MESSAGE}, status_code=403)
+        if scope["type"] == "http" and scope["method"] == "POST":
+            if self._proxy_writes:
+                allowed = (scope["method"], get_route_path(scope)) in self._proxy_writes
+            else:
+                allowed = _may_write(Request(scope))
+            if not allowed:
+                app = JSONResponse({"detail": FORBIDDEN_MESSAGE}, status_code=403)
         await app(scope, receive, send)
 
 
@@ -671,7 +685,8 @@ def create_app(
         app.add_middleware(_ApiRevalidation)
     # Level 5 saves most of the time of the default 9 for about 5 % more bytes.
     app.add_middleware(GZipMiddleware, compresslevel=5)
-    app.add_middleware(_WriteGuard)
+    proxy_writes = TLS_PROXY_WRITES if (app_auth is not None and app_auth.tls_proxy) else frozenset()
+    app.add_middleware(_WriteGuard, proxy_writes=proxy_writes)
     if active_report_access is not None:
         # Gate /api/reports before routing, session lookup or body reads.
         app.add_middleware(
@@ -705,8 +720,8 @@ def create_app(
             install_account_page(app, static_files, app_auth.product)
             sign_in_pages.add("/accounts")
         app_auth.install(
-            app, clock=clock, may_write=is_private_peer, public_routes=public_routes,
-            sign_in_pages=frozenset(sign_in_pages),
+            app, clock=clock, may_write=_is_tls_proxy_write if proxy_writes else is_private_peer,
+            public_routes=public_routes, sign_in_pages=frozenset(sign_in_pages),
         )
     if source is None:
         return app

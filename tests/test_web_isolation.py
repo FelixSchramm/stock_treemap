@@ -15,6 +15,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from http.cookies import SimpleCookie
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -22,8 +23,10 @@ from unittest.mock import Mock
 
 import pytest
 from conftest import copy_demo_snapshot
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from playwright.sync_api import expect, sync_playwright
+from starlette.routing import Mount
 
 from portfolio_dashboard.analysis_report_store import SqliteAnalysisReportStore
 from portfolio_dashboard.backend.adhoc import AdhocStore
@@ -793,3 +796,224 @@ def test_owner_only_isolation_refuses_other_account_without_mapping_or_snapshot(
     assert [row[2] for row in stack.mappings(_TREE)] == [_OWNER]
     assert owner.get("/accounts").status_code == 404
     assert owner.get("/api/accounts").status_code == 404
+
+
+def _proxy_path(template):
+    """Fill route path placeholders with safe synthetic identifiers."""
+    return (
+        template.replace("{version}", "0" * 16)
+        .replace("{name:path}", "app.js")
+        .replace("{path:path}", "js/app.js")
+        .replace("{identity:path}", "DEMO-STOCK")
+        .replace("{name}", "missing")
+        .replace("{key}", "missing")
+        .replace("{request_id}", "missing")
+        .replace("{account_id}", "a" * 32)
+        .replace("{action}", "approve")
+    )
+
+
+def _proxy_app_routes(app):
+    """Enumerate every registered ``(method, path)`` including routers and the static mount."""
+    found = set()
+    for route in app.routes:
+        if isinstance(route, APIRoute):
+            found.update((method, route.path) for method in route.methods)
+        elif isinstance(route, Mount):
+            found.add(("GET", f"{route.path}/{{path:path}}"))
+        elif hasattr(route, "original_router"):
+            for sub in route.original_router.routes:
+                if isinstance(sub, APIRoute):
+                    found.update((method, sub.path) for method in sub.methods)
+    return found
+
+
+def _proxy_cookie_header(response, name):
+    """Extract one cookie ``name=value`` pair from ``Set-Cookie`` headers."""
+    jar = SimpleCookie()
+    for header in response.headers.get_list("set-cookie"):
+        jar.load(header)
+    return f"{name}={jar[name].value}"
+
+
+def test_every_route_blocks_untrusted_callers_behind_tls_proxy(stack, monkeypatch, caplog):
+    """#506 AC3/AC7: every route denies anonymous, member, expired, wrong-host and wrong-origin callers."""
+    settings = _TREE | {"APP_AUTH_TLS_PROXY": "1"}
+    product = parse_identity_config(settings).product
+    assert product.tls_proxy is True
+    key = product.browser.product_key
+    sessions = FirebaseSessions(
+        product, clock=lambda: stack.clock().timestamp(),
+        load_sdk=lambda: (stack.provider.admin, stack.provider.sdk),
+    )
+    accounts = SqliteAccountRepository(
+        stack.root / f"{key}-proxy-identity", product_key=key,
+        issuer=firebase_id_token_issuer(product.browser.provider_project),
+        forbidden_roots=(stack.snapshot, STATIC_DIR),
+    )
+    # owner_only=False also exercises every account-admin route against a signed-in member.
+    auth = AppAuth(product, sessions, accounts, owner_subject=_OWNER, owner_only=False, tls_proxy=True)
+    app = create_app(
+        SnapshotSource.from_dir(stack.snapshot, clock=stack.clock), app_auth=auth, clock=stack.clock,
+    )
+    read_manifest = Mock(side_effect=AssertionError("Unauthorized request must not read snapshots"))
+    monkeypatch.setattr(SnapshotSource, "read_manifest", read_manifest)
+
+    client = TestClient(app, base_url="http://tree.example.test", client=("203.0.113.5", 42000))
+    base = {"X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.42"}
+
+    def login(subject):
+        """Authenticate one synthetic subject behind the TLS proxy and return cookie and CSRF."""
+        boot = client.get(_STATUS, headers=base)
+        assert boot.status_code == 200
+        boot_cookie = _proxy_cookie_header(boot, f"__Host-{key}-csrf")
+        res = client.post(
+            _STATUS,
+            headers={
+                **base, "Origin": _TREE["APP_AUTH_ORIGIN"],
+                "X-CSRF-Token": boot.json()["csrf_token"], "Cookie": boot_cookie,
+            },
+            json={"id_token": f'{_TREE["APP_AUTH_PROVIDER_PROJECT"]}.id.{subject}'},
+        )
+        assert res.status_code == 200, res.text
+        return _proxy_cookie_header(res, _TREE_SESSION), res.json()["csrf_token"]
+
+    member_cookie, member_csrf = login(_MEMBER)
+    expired_cookie, expired_csrf = login(_OWNER)
+    stack.clock.return_value = _NOW + timedelta(hours=9)
+    # Re-issue a fresh member token/cookie at the advanced clock, then test all routes.
+    stack.provider.sdk.verify_id_token.side_effect = lambda token, *, app, check_revoked: {
+        "iss": f"https://securetoken.google.com/{token.split('.')[0]}",
+        "aud": token.split(".")[0], "sub": token.split(".")[2],
+        "email": f"{token.split('.')[2]}@example.test", "email_verified": True,
+        "auth_time": int(stack.clock().timestamp()),
+        "exp": int((stack.clock() + timedelta(hours=8)).timestamp()),
+        "firebase": {"sign_in_provider": "password"},
+    }
+    stack.provider.sdk.verify_session_cookie.side_effect = lambda token, *, app, check_revoked: {
+        "iss": f"https://session.firebase.google.com/{token.split('.')[0]}",
+        "aud": token.split(".")[0], "sub": token.split(".")[2],
+        "email": f"{token.split('.')[2]}@example.test", "email_verified": True,
+        "auth_time": int(stack.clock().timestamp()),
+        "exp": int((stack.clock() + timedelta(hours=8)).timestamp()),
+        "firebase": {"sign_in_provider": "password"},
+    }
+    member_cookie, member_csrf = login(_MEMBER)
+    owner_cookie, owner_csrf = login(_OWNER)
+
+    public_gets = {
+        ("GET", "/"), ("GET", "/static/tokens.css"), ("GET", _STATUS),
+        *(
+            ("GET", route.path) for route in app.routes
+            if isinstance(route, APIRoute) and route.path.startswith("/static/")
+            and route.path not in {"/static/js/auth/accounts.js", "/static/js/dom.js"}
+        ),
+    }
+    refused_posts = {
+        ("POST", "/api/requests"),
+        ("POST", "/api/assumptions/{identity:path}"),
+        ("POST", "/api/adhoc/requests"),
+        ("POST", "/api/adhoc/requests/{request_id}/valuation"),
+        ("POST", "/api/adhoc/requests/{request_id}/scenarios"),
+        ("POST", "/api/accounts/{account_id}/{action}"),
+    }
+    sign_in_pages = {"/dashboard", "/accounts"}
+
+    with caplog.at_level(logging.DEBUG):
+        for method, template in sorted(_proxy_app_routes(app)):
+            path = _proxy_path(template)
+            # Anonymous (no session cookie, no CSRF).
+            anon = client.request(method, path, headers={**base, "Origin": _TREE["APP_AUTH_ORIGIN"]}, follow_redirects=False)
+            if (method, template) in public_gets:
+                assert anon.status_code == 200, (method, template, anon.status_code)
+            elif (method, template) == ("GET", "/dashboard") or (method, template) == ("GET", "/accounts"):
+                assert anon.status_code == 303, (method, template, anon.status_code)
+            elif method == "POST":
+                assert anon.status_code in {401, 403}, (method, template, anon.status_code)
+            else:
+                assert anon.status_code == 401, (method, template, anon.status_code)
+
+            # Wrong account (signed-in waiting member).
+            if (method, template) not in {("POST", _STATUS), ("POST", _LOGOUT)}:
+                member = client.request(
+                    method, path,
+                    headers={
+                        **base, "Origin": _TREE["APP_AUTH_ORIGIN"],
+                        "X-CSRF-Token": member_csrf, "Cookie": member_cookie,
+                    },
+                    follow_redirects=False,
+                )
+                if (method, template) in public_gets:
+                    assert member.status_code == 200
+                elif template in sign_in_pages:
+                    assert member.status_code == 303
+                else:
+                    assert member.status_code == 403, (method, template, member.status_code)
+
+            # Expired session.
+            if (method, template) != ("POST", _LOGOUT):
+                expired = client.request(
+                    method, path,
+                    headers={
+                        **base, "Origin": _TREE["APP_AUTH_ORIGIN"],
+                        "X-CSRF-Token": expired_csrf, "Cookie": expired_cookie,
+                    },
+                    follow_redirects=False,
+                )
+                if (method, template) in public_gets:
+                    assert expired.status_code == 200
+                elif template in sign_in_pages:
+                    assert expired.status_code == 303
+                elif method == "POST":
+                    assert expired.status_code in {401, 403}, (method, template, expired.status_code)
+                else:
+                    assert expired.status_code == 401, (method, template, expired.status_code)
+
+            # Wrong host and wrong origin on every non-static-login route (and all /api/auth routes).
+            if (method, template) not in public_gets or template == _STATUS:
+                for bad in ({"Host": "evil.example.test"}, {"Origin": "https://evil.example.test"}):
+                    res = client.request(
+                        method, path,
+                        headers={**base, "X-CSRF-Token": owner_csrf, "Cookie": owner_cookie, **bad},
+                        follow_redirects=False,
+                    )
+                    expected = 303 if template in sign_in_pages else 403
+                    assert res.status_code == expected, (method, template, bad, res.status_code)
+
+            # Refused writes stay 403 even for the signed-in owner behind the TLS proxy.
+            if (method, template) in refused_posts:
+                owner_refused = client.request(
+                    method, path,
+                    headers={
+                        **base, "Origin": _TREE["APP_AUTH_ORIGIN"],
+                        "X-CSRF-Token": owner_csrf, "Cookie": owner_cookie,
+                    },
+                    json={},
+                )
+                assert owner_refused.status_code == 403, (method, template, owner_refused.status_code)
+
+        read_manifest.assert_not_called()
+
+        # With the real loader restored, owner can read the portfolio and use POST /api/dcf/preview.
+        monkeypatch.undo()
+        owner_headers = {
+            **base, "Origin": _TREE["APP_AUTH_ORIGIN"],
+            "X-CSRF-Token": owner_csrf, "Cookie": owner_cookie,
+        }
+        depot = client.get("/api/depot", headers=owner_headers)
+        assert depot.status_code == 200 and _HOLDING in depot.text
+        # Allowed write reaches body validation (422), not the write guard (403).
+        assert client.post("/api/dcf/preview", headers=owner_headers, json={}).status_code == 422
+
+    logs = caplog.text
+    for forbidden in (
+        owner_cookie, member_cookie, owner_csrf, member_csrf,
+        f"{_OWNER}@example.test", f"{_MEMBER}@example.test", "203.0.113.42",
+    ):
+        assert forbidden not in logs
+
+
+def test_private_mode_rejects_tls_proxy_setting():
+    """#506: ``APP_AUTH_TLS_PROXY=1`` is refused outside hosted mode."""
+    with pytest.raises(IdentityConfigError, match="APP_AUTH_MODE"):
+        parse_identity_config({"APP_AUTH_MODE": "private", "APP_AUTH_TLS_PROXY": "1"})
