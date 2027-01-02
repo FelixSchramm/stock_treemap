@@ -123,10 +123,10 @@ def sources(settings, monkeypatch):
     build = daily.build_local_coordinator
     coordinators = []
 
-    def build_depot(config, session, *, provider_wrapper=None, source=None):
+    def build_depot(config, session, *, provider_wrapper=None, source=None, stored_closes=None):
         """Capture the real coordinator so AC1 can compare persisted and computed bundles."""
         coordinator = build(
-            config, session=session, provider_wrapper=provider_wrapper, source=source
+            config, session=session, provider_wrapper=provider_wrapper, source=source, stored_closes=stored_closes,
         )
         coordinators.append(coordinator)
         return coordinator

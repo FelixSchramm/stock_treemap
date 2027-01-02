@@ -26,7 +26,7 @@ from exchange_calendars.exchange_calendar_xswx import XSWXExchangeCalendar
 from exchange_calendars.exchange_calendar_xtai import XTAIExchangeCalendar
 from exchange_calendars.exchange_calendar_xtks import XTKSExchangeCalendar
 
-from portfolio_dashboard.config import AppConfig
+from portfolio_dashboard.config import AppConfig, SourceKind
 from portfolio_dashboard.instruments import VerifiedListing, resolve_listing
 from portfolio_dashboard.journal_source import (
     JournalSource,
@@ -39,6 +39,7 @@ from portfolio_dashboard.market_data import (
     YFinanceProvider,
 )
 from portfolio_dashboard.models import ProviderMapping, QuoteUnit, SnapshotStatus
+from portfolio_dashboard.price_gaps import StoredCloses
 from portfolio_dashboard.price_periods import SessionCalendar, session_calendar
 from portfolio_dashboard.quote_cache import QuoteCache
 from portfolio_dashboard.refresh import PortfolioRefreshCoordinator
@@ -283,6 +284,7 @@ def build_local_coordinator(
     *,
     provider_wrapper: Callable[[MarketDataProvider], MarketDataProvider] | None = None,
     source: JournalSource | None = None,
+    stored_closes: StoredCloses | None = None,
 ) -> PortfolioRefreshCoordinator:
     """Local mode: reuse a read-only session or load the configured key file.
 
@@ -290,11 +292,15 @@ def build_local_coordinator(
     :param session: Optional shared read-only Google Sheets session.
     :param provider_wrapper: Optional wrapper around the market data provider.
     :param source: Optional pre-built journal source shared within one run.
+    :param stored_closes: Completed provider closes for journal database valuation gaps.
     :return: Configured ``PortfolioRefreshCoordinator``.
     """
     if source is None:
         source = build_journal_source(config.source, DEPOT_VENUES, session=session)
-    return _coordinator(config, source, provider_wrapper=provider_wrapper)
+    return _coordinator(
+        config, source, provider_wrapper=provider_wrapper,
+        stored_closes=(stored_closes or {}) if config.source.kind is SourceKind.JOURNAL_DB else None,
+    )
 
 
 def build_production_coordinator(
@@ -316,6 +322,7 @@ def _coordinator(
     source: JournalSource,
     *,
     provider_wrapper: Callable[[MarketDataProvider], MarketDataProvider] | None = None,
+    stored_closes: StoredCloses | None = None,
 ) -> PortfolioRefreshCoordinator:
     """Holdings, cost basis and verified listings from one journal read."""
     journal: JournalReadResult | None = None
@@ -358,4 +365,5 @@ def _coordinator(
         selection_reader=read_selection,
         fx_pairs={"USD": _USD_EUR_PAIR},
         calendars=venue_calendars(date.today()),
+        stored_closes=stored_closes,
     )

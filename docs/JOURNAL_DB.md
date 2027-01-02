@@ -83,6 +83,12 @@ if path is not None:  # Ohne JOURNAL_DB_FILE ist die Funktion aus.
 - `add_manual_price` hängt den EUR-Kurs mit Quelle `hand` oder `import` und UTC-Erfassungszeit an. Ein fehlender Kurstag bleibt als `NULL` gespeichert und wird als „Kursstand unbekannt“ ausgegeben. `manual_prices` liefert pro Tag den zuletzt hinzugefügten Eintrag, auch wenn die Systemuhr zwischendurch zurückgestellt wurde. Der neueste datierte Kurs steht zuerst, ein undatierter Kurs zuletzt.
 - `add_derivative` speichert die Eingabespalten aus `LEVERAGE_COLUMNS` als Rohwerte. Berechnete Sheet-Spalten bleiben außerhalb der Datenbank. `derivative` liefert `None`, wenn kein Hebeldatensatz vorhanden ist.
 
+### Ersatzkurse im Depot
+
+Bei `PORTFOLIO_SOURCE=journal_db` hat ein bewertbarer Anbieterkurs Vorrang. Fehlt er, vergleicht der Tageslauf den letzten gespeicherten Schlusskurs des verifizierten Listings mit dem neuesten datierten manuellen EUR-Kurs. Der jüngere Kurstag gewinnt, am selben Tag der Schlusskurs. Ein Schlusskurs in Fremdwährung braucht den geprüften Wechselkurs nach EUR. Fehlt dieser, wird der Schlusskurs übersprungen und der Grund bleibt sichtbar. Ein undatierter manueller Kurs kommt zum Zug, wenn kein datierter Ersatzkurs verwendbar ist.
+
+Depotposition, Tooltip und MCP-Depot nennen den Kurstag als „Letzter Kurs vom TT.MM.JJJJ“ oder „Kursstand unbekannt“, bei manuellen Einträgen mit „von Hand“. Das Datum macht das Alter sichtbar, eine Altersgrenze für Ersatzkurse gibt es nicht. Gespeicherte Schlusskurse entfallen aber nach 14 Tagen ([Marktdaten](MARKET_DATA.md)), danach bleibt nur ein manueller Kurs. Die Tagesänderung eines Ersatzkurses bleibt „n. v.“. Ohne verfügbaren Ersatzkurs bleibt die Position „n. v.“ mit Grund und geht nicht in die EUR-Summe ein. Für die Sheet-Quelle und die Renditehistorien gelten die bisherigen Regeln.
+
 ## Sheet-Export und Import
 
 Der Betreiber führt den Export lokal mit dem Nur-Lese-Servicekonto aus. Es gelten `PORTFOLIO_SHEET_ID`, `PORTFOLIO_SHEETS_CREDENTIALS_FILE` und optional `PORTFOLIO_WATCHLIST_RANGE`. Der Export liest `Instrumente`, `Transaktionen`, `Kurse_manuell` und die konfigurierte Watchlist in einer Anfrage. Für das optionale Blatt `Derivate` gibt es eine eigene Anfrage. Die JSON-Datei enthält die gelesenen Zellwerte. Sie entsteht mit Rechten 0600 in einem privaten Verzeichnis außerhalb von Repository, Web-Dateien und Snapshot-Ordnern. Für jeden Export einen neuen Dateinamen wählen.

@@ -30,6 +30,11 @@ from portfolio_dashboard.models import (
     ValuationSource,
     ValueStatus,
 )
+from portfolio_dashboard.price_gaps import (
+    JOURNAL_PRICE_NOTE,
+    StoredCloses,
+    choose_journal_price,
+)
 from portfolio_dashboard.price_periods import (
     PeriodReturn,
     PricePeriod,
@@ -302,6 +307,9 @@ def _group_period_results(
     if not valued:
         return _missing_periods("unavailable_value")
 
+    if any(warning.code == JOURNAL_PRICE_NOTE for member in valued for warning in member.warnings):
+        return _missing_periods("journal_price_fallback")
+
     if any(
         m.position.valuation is None
         or not supports_period_return(m.position.valuation)
@@ -328,6 +336,7 @@ class PortfolioRefreshCoordinator:
         calendars: Mapping[str, SessionCalendar] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         journal: Callable[[], JournalReadResult | None] = lambda: None,
+        stored_closes: StoredCloses | None = None,
     ) -> None:
         """Initialize the refresh coordinator.
 
@@ -341,8 +350,10 @@ class PortfolioRefreshCoordinator:
         :param calendars: Optional mapping of trading venue to ``SessionCalendar``.
         :param clock: Injectable timezone-aware clock callable.
         :param journal: Callable returning the journal read together with the latest holdings.
+        :param stored_closes: Journal database price substitutes. None selects Sheet behavior.
         """
         self._journal_source = journal
+        self._stored_closes = stored_closes
         self._selection_reader = selection_reader
         self._read_holdings = read_holdings
         self._cache = cache
@@ -539,8 +550,14 @@ class PortfolioRefreshCoordinator:
                     and listing.instrument.provider_mapping is not None
                 ):
                     obs = quote_map[listing.instrument]
-                    chosen = choose_valuation(obs.valuation, pos.valuation)
+                    chosen = obs.valuation
                     if obs.valuation.status is not ValueStatus.AVAILABLE:
+                        if self._stored_closes is None:
+                            chosen = choose_valuation(obs.valuation, pos.valuation)
+                        else:
+                            chosen = choose_journal_price(
+                                pos.valuation, obs.valuation, listing.instrument, self._stored_closes, now,
+                            )
                         chosen = replace(
                             chosen,
                             warnings=chosen.warnings + (
@@ -558,7 +575,12 @@ class PortfolioRefreshCoordinator:
                     active_listings[(listing.instrument.instrument_id,
                                      listing.instrument.trading_venue)] = listing
                 else:
-                    updated_pos = _ensure_sheet_unknown_warning(pos)
+                    if self._stored_closes is None:
+                        updated_pos = _ensure_sheet_unknown_warning(pos)
+                    else:
+                        updated_pos = replace(pos, valuation=choose_journal_price(
+                            pos.valuation, None, pos.instrument, {}, now,
+                        ))
                     updated_pos = replace(
                         updated_pos,
                         warnings=updated_pos.warnings + (
@@ -615,7 +637,16 @@ class PortfolioRefreshCoordinator:
                 ):
                     continue
                 missing_chosen = replace(chosen, price=None, status=ValueStatus.MISSING)
-                fallback = choose_valuation(missing_chosen, raw_pos.valuation)
+                if self._stored_closes is None:
+                    fallback = choose_valuation(missing_chosen, raw_pos.valuation)
+                else:
+                    # A skipped close must not add its date to the manual price.
+                    missing_chosen = replace(missing_chosen, warnings=tuple(
+                        w for w in chosen.warnings if w.code != JOURNAL_PRICE_NOTE
+                    ))
+                    fallback = choose_journal_price(
+                        raw_pos.valuation, missing_chosen, updated_pos.instrument, {}, now,
+                    )
                 if fallback is not missing_chosen:
                     enriched_positions[idx] = replace(
                         updated_pos,

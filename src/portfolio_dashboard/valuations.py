@@ -154,8 +154,8 @@ def unit_price_status(
 
     None means the price is available with a known unit; otherwise the first
     failing status. Provider and cache prices need the verified listing, its
-    provider mapping and exactly its verified quote unit. A Sheet price carries
-    its own explicit unit and needs neither listing nor mapping. This is the
+    provider mapping and exactly its verified quote unit. Sheet and journal
+    manual prices carry their own explicit unit. This is the
     price part of ``value_position`` and is reused by per-share comparisons.
     """
     if quote is None or quote.status is ValueStatus.MISSING:
@@ -165,7 +165,7 @@ def unit_price_status(
     unit = quote.unit
     if unit is None or unit.scale_to_currency is None:
         return EurValuationStatus.UNKNOWN_UNIT
-    if quote.provenance.source is not ValuationSource.SHEET:
+    if quote.provenance.source not in (ValuationSource.SHEET, ValuationSource.JOURNAL_MANUAL):
         if listing is None:
             return EurValuationStatus.UNVERIFIED_INSTRUMENT
         mapping = listing.instrument.provider_mapping
@@ -224,7 +224,7 @@ def value_position(
     """Value one active Long position; unavailable inputs remain unavailable.
 
     Provider prices require the verified listing's provider and quote unit.
-    Explicit Sheet units are authoritative for Sheet prices, including EUR
+    Explicit units are authoritative for Sheet and journal manual prices, including EUR
     fallbacks for foreign listings or instruments without provider coverage.
     Exact arithmetic exceeding Decimal's representable range raises rather than
     publishing a rounded, infinite or silently underflowed valuation.

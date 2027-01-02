@@ -34,6 +34,8 @@ class ValuationSource(Enum):
     PROVIDER = "provider"
     CACHED_PROVIDER = "cached_provider"
     SHEET = "sheet"
+    STORED_CLOSE = "stored_close"
+    JOURNAL_MANUAL = "journal_manual"
 
 
 class PositionActivity(Enum):
@@ -188,10 +190,12 @@ class Provenance:
         _aware(self.retrieved_at, "retrieved_at")
         if self.observed_at is not None:
             _aware(self.observed_at, "observed_at")
-        if self.source in (ValuationSource.PROVIDER, ValuationSource.CACHED_PROVIDER):
+        if self.source in (
+            ValuationSource.PROVIDER, ValuationSource.CACHED_PROVIDER, ValuationSource.STORED_CLOSE,
+        ):
             _text(self.provider, "provider")
         elif self.provider is not None:
-            raise ValueError("Sheet provenance cannot name a market provider")
+            raise ValueError("Sheet or manual provenance cannot name a market provider")
 
 
 @dataclass(frozen=True, slots=True)
