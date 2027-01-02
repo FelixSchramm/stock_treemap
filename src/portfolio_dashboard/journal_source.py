@@ -16,7 +16,7 @@ from itertools import count
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
-from portfolio_dashboard.config import SourceConfig
+from portfolio_dashboard.config import ConfigurationError, SourceConfig, SourceKind
 from portfolio_dashboard.models import DataWarning, PortfolioSnapshot, SnapshotStatus
 from portfolio_dashboard.watchlist_sheet import WatchlistSnapshot
 
@@ -37,6 +37,42 @@ if TYPE_CHECKING:
 
 _JOURNAL_UNAVAILABLE = "journal_unavailable"
 _JOURNAL_READ_FAILED = "Die Journaldatenbank konnte nicht gelesen werden."
+
+
+def journal_source_label(kind: SourceKind) -> str:
+    """Return the German display name of the selected journal source.
+
+    :param kind: Configured journal source kind.
+    :return: ``"Journaldatenbank"`` for SQLite, ``"Sheet"`` otherwise.
+    """
+    return "Journaldatenbank" if kind is SourceKind.JOURNAL_DB else "Sheet"
+
+
+def build_journal_source(
+    config: SourceConfig,
+    venues: Mapping[str, str],
+    *,
+    session: SheetsSession | None = None,
+) -> JournalSource:
+    """Build the configured journal source without creating a Google session for ``journal_db``.
+
+    :param config: Validated source configuration.
+    :param venues: Supported depot venues and required currencies.
+    :param session: Optional authorized read-only Sheets session for ``google_sheets``.
+    :return: ``DatabaseJournalSource`` or ``SheetsJournalSource``.
+    :raises ConfigurationError: The selected source is unsupported or lacks its path.
+    """
+    if config.kind is SourceKind.JOURNAL_DB:
+        if not config.journal_db_file:
+            raise ConfigurationError("Produktivkonfiguration fehlt: JOURNAL_DB_FILE.")
+        return DatabaseJournalSource(Path(config.journal_db_file), venues)
+    if config.kind is SourceKind.GOOGLE_SHEETS:
+        if session is None:
+            from portfolio_dashboard.sheets_session import build_readonly_session
+
+            session = build_readonly_session(config.credentials_file)
+        return SheetsJournalSource(config, session, venues)
+    raise ConfigurationError("Nicht unterstützte Quelle: PORTFOLIO_SOURCE.")
 
 
 class JournalSource(Protocol):

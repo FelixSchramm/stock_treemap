@@ -28,7 +28,11 @@ from exchange_calendars.exchange_calendar_xtks import XTKSExchangeCalendar
 
 from portfolio_dashboard.config import AppConfig
 from portfolio_dashboard.instruments import VerifiedListing, resolve_listing
-from portfolio_dashboard.journal_source import JournalSource, SheetsJournalSource
+from portfolio_dashboard.journal_source import (
+    JournalSource,
+    SheetsJournalSource,
+    build_journal_source,
+)
 from portfolio_dashboard.market_data import (
     MarketDataProvider,
     VerifiedFxPair,
@@ -286,11 +290,7 @@ def build_local_coordinator(
     :param provider_wrapper: Optional wrapper around the market data provider.
     :return: Configured ``PortfolioRefreshCoordinator``.
     """
-    if session is None:
-        from portfolio_dashboard.sheets_session import build_readonly_session
-
-        session = build_readonly_session(config.source.credentials_file)
-    source = SheetsJournalSource(config.source, session, DEPOT_VENUES)
+    source = build_journal_source(config.source, DEPOT_VENUES, session=session)
     return _coordinator(config, source, provider_wrapper=provider_wrapper)
 
 

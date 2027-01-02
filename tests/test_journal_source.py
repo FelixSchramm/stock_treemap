@@ -96,19 +96,33 @@ def test_sheet_source_distinguishes_failure_from_empty_journal():
     [
         ({"PORTFOLIO_SOURCE": "synthetic-private-value"}, "Nicht unterstützte Quelle: PORTFOLIO_SOURCE."),
         ({"PORTFOLIO_SOURCE": "journal_db"}, "Produktivkonfiguration fehlt: JOURNAL_DB_FILE."),
-        (
-            {"PORTFOLIO_SOURCE": "journal_db", "JOURNAL_DB_FILE": "/synthetic/private.sqlite3"},
-            "Die Journaldatenbank steht als PORTFOLIO_SOURCE noch nicht zur Verfügung.",
-        ),
     ],
 )
-def test_invalid_or_unavailable_source_reports_fixed_message(selection, message):
-    """AC2: validate the selection without a database read or any Sheet configuration."""
+def test_invalid_or_incomplete_source_reports_fixed_message(selection, message):
+    """Validate the selection without a database read or any Sheet configuration."""
     with pytest.raises(ConfigurationError) as backend:
         load_settings(selection)
     with pytest.raises(ConfigurationError) as mcp:
         resolve_runtime([], MCP_SETTINGS | selection)
     assert str(backend.value) == str(mcp.value) == message
+
+
+def test_journal_db_source_accepted_without_sheet_settings():
+    """With journal_db and JOURNAL_DB_FILE, neither backend nor MCP requires Sheet settings."""
+    selection = {
+        "DEPOT_DB_PATH": "/synthetic/master.sqlite",
+        "PORTFOLIO_SOURCE": "journal_db",
+        "JOURNAL_DB_FILE": "/synthetic/private.sqlite3",
+        "PORTFOLIO_SNAPSHOT_DIR": "/synthetic/snapshots",
+    }
+    backend = load_settings(selection)
+    assert backend.app_config.source.kind is SourceKind.JOURNAL_DB
+    assert backend.app_config.source.spreadsheet_id is None
+    assert backend.app_config.source.credentials_file is None
+    assert "/synthetic/private.sqlite3" not in repr(backend.app_config.source)
+
+    snapshot, _ = resolve_runtime([], MCP_SETTINGS | selection)
+    assert snapshot.name == "dir"
 
 
 @pytest.mark.parametrize("selection", [{}, {"PORTFOLIO_SOURCE": "journal_db"}])

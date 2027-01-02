@@ -24,6 +24,5 @@ Depotabruf koppeln. Die getrennten Methoden erlauben dem MCP-Dienst weiterhin,
 das Journal einzeln zu lesen.
 
 `PORTFOLIO_SOURCE` wird beim Start ausgewertet. Das Sheet bleibt der Standard.
-`journal_db` braucht `JOURNAL_DB_FILE` und wird bis zur Umsetzung des Readers
-mit einer festen Konfigurationsmeldung abgelehnt. Der Demo-Modus verwendet
-synthetische Daten. [Backend-Konfiguration](../PI_BACKEND.md)
+`journal_db` braucht `JOURNAL_DB_FILE` und gilt seit Issue #492 für Tageslauf und
+MCP-Dienst. Der Demo-Modus verwendet synthetische Daten. [Backend-Konfiguration](../PI_BACKEND.md)

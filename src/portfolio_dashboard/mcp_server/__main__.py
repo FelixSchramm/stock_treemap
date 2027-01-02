@@ -27,12 +27,17 @@ from portfolio_dashboard.backend.settings import (
     load_sheet_source,
     validate_journal_source,
 )
-from portfolio_dashboard.config import ConfigurationError
+from portfolio_dashboard.config import ConfigurationError, SourceKind
 from portfolio_dashboard.journal_layout import (
     JournalLayoutError,
     load_journal_layout,
 )
-from portfolio_dashboard.journal_source import JournalSource, SheetsJournalSource
+from portfolio_dashboard.journal_source import (
+    DatabaseJournalSource,
+    JournalSource,
+    SheetsJournalSource,
+    journal_source_label,
+)
 from portfolio_dashboard.journal_writer import (
     JournalChangeLogError,
     JournalWriteGrant,
@@ -143,6 +148,19 @@ def _build_sheet_journal_reader(
         return current.read_journal(attempted_at)
 
     return read
+
+
+def _build_journal_reader(
+    environ: Mapping[str, str],
+) -> Callable[[datetime], JournalReadResult] | None:
+    """Build the journal reader for the validated ``PORTFOLIO_SOURCE``.
+
+    With ``journal_db``, no Google session is built and Sheet settings may be missing.
+    """
+    if validate_journal_source(environ) is SourceKind.JOURNAL_DB:
+        db_file = environ["JOURNAL_DB_FILE"].strip()
+        return DatabaseJournalSource(Path(db_file), DEPOT_VENUES).read_journal
+    return _build_sheet_journal_reader(environ)
 
 
 def _build_report_store(environ: Mapping[str, str]) -> AnalysisReportRepository | None:
@@ -429,17 +447,23 @@ def main(argv: Sequence[str] | None = None) -> None:
     except ConfigurationError as exc:
         raise SystemExit(str(exc)) from None
     is_demo = source.name == "demo"
-    journal_reader = demo_journal_result if is_demo else _build_sheet_journal_reader(os.environ)
+    source_kind = SourceKind.GOOGLE_SHEETS if is_demo else validate_journal_source(os.environ)
+    journal_reader = demo_journal_result if is_demo else _build_journal_reader(os.environ)
     report_store = None if is_demo else _build_report_store(os.environ)
     master_db_path = None if is_demo else _build_master_db_path(os.environ)
     fresh_load_service = None if is_demo else _build_fresh_load_service(os.environ)
     refresh_client = None if is_demo else _build_refresh_client(os.environ)
+    # Both change services write only to the Sheet, which nobody reads with journal_db.
+    sheet_selected = source_kind is SourceKind.GOOGLE_SHEETS
+    booking_reader = journal_reader if sheet_selected else None
     booking_service = (
         None
         if is_demo
-        else _build_booking_service(os.environ, journal_reader, refresh_client=refresh_client)
+        else _build_booking_service(os.environ, booking_reader, refresh_client=refresh_client)
     )
-    watchlist_change_service = None if is_demo else _build_watchlist_change_service(os.environ)
+    watchlist_change_service = (
+        _build_watchlist_change_service(os.environ) if sheet_selected and not is_demo else None
+    )
     app = create_mcp_app(
         source,
         settings,
@@ -450,6 +474,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         booking_service=booking_service,
         watchlist_change_service=watchlist_change_service,
         refresh_client=refresh_client,
+        journal_source_label=journal_source_label(source_kind),
     )
     # Keep proxy headers off and omit access logs so headers, paths and client IPs stay out of logs.
     uvicorn.run(app, host=LISTEN_HOST, port=settings.port, proxy_headers=False, access_log=False)

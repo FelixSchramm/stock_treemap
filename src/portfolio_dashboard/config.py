@@ -54,6 +54,8 @@ class SourceConfig:
     watchlist_range: str | None = field(default=None, repr=False)
     # Local mode only: private TOML file with the fundamentals identities (M8-05).
     fundamentals_file: str | None = field(default=None, repr=False)
+    # Optional private SQLite journal database when kind is JOURNAL_DB.
+    journal_db_file: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
