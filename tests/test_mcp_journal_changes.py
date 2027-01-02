@@ -170,6 +170,32 @@ def test_sheet_writers_check_marker_at_send_time(journal, tmp_path):
     assert sum(req["method"] == "POST" for req in ws.requests) == 1
 
 
+def test_every_sheet_writer_gets_the_configured_journal(journal, tmp_path, monkeypatch):
+    """AC5: MCP and the report sync hand JOURNAL_DB_FILE to their Sheet writers, so the marker stops them."""
+    session = Mock()
+    monkeypatch.setattr(mcp_main, "build_writer_session", lambda *args, **kwargs: session)
+    monkeypatch.setattr(watchlist_sync, "build_writer_session", lambda *args, **kwargs: session)
+    reader_key, writer_key = tmp_path / "reader.json", tmp_path / "writer.json"
+    reader_key.write_text("{}", encoding="utf-8")
+    writer_key.write_text("{}", encoding="utf-8")
+    env = {
+        "JOURNAL_DB_FILE": str(journal), "JOURNAL_WRITES_ENABLED": "1", "REPORTS_ENABLED": "1",
+        "REPORTS_WRITER_ENABLED": "1", "WATCHLIST_WRITER_ENABLED": "1", "REPORTS_DIR": str(tmp_path / "reports"),
+        "JOURNAL_CHANGE_LOG_DIR": str(tmp_path / "log"), "PORTFOLIO_SHEET_ID": "synthetic-workbook",
+        "WATCHLIST_WRITER_SHEET_ID": "synthetic-workbook", "PORTFOLIO_WATCHLIST_RANGE": "'Watchlist'!A1:K50",
+        "PORTFOLIO_SHEETS_CREDENTIALS_FILE": str(reader_key), "WATCHLIST_WRITER_CREDENTIALS_FILE": str(writer_key),
+        "REPORTS_OIDC_ISSUER": "https://synthetic.example.invalid", "REPORTS_OIDC_OWNER_SUBJECT": "synthetic",
+    }
+    writers = (
+        mcp_main._build_booking_service(env, Mock())._writer,
+        mcp_main._build_watchlist_change_service(env)._writer,
+        watchlist_sync.load_watchlist_sync_runtime(env)[1],
+    )
+    for writer in writers:
+        assert writer._post_batch_update([])[2] == "journal_db_write_guard"
+    session.post.assert_not_called()
+
+
 def test_database_watchlist_sync_checks_owner_grant_before_opening_journal(journal, fake_backup, tmp_path, monkeypatch):
     """AC5: the report-driven runtime uses the configured DB and retains its grant boundary."""
     env = {
