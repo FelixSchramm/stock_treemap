@@ -58,10 +58,10 @@ from portfolio_dashboard.mcp_server.dcf_tools import (
 )
 from portfolio_dashboard.mcp_server.depot_tools import (
     DEFAULT_PAGE_SIZE,
-    JOURNAL_NOT_CONFIGURED_MESSAGE,
-    JOURNAL_UNAVAILABLE_MESSAGE,
     CachedJournalReader,
     _journal_unavailable,
+    journal_not_configured_message,
+    journal_unavailable_message,
     read_depot,
     read_performance,
     read_risk,
@@ -687,6 +687,7 @@ def create_mcp_server(
     list_changes_provider: Callable[[int], dict[str, object]] | None = None,
     preview_undo_provider: Callable[[str], dict[str, object]] | None = None,
     refresh_status_provider: Callable[[str | None], dict[str, object]] | None = None,
+    journal_source_label: str = "Sheet",
 ) -> MCPServer:
     """Create the ``MCPServer`` instance with German instructions and read-only tools.
 
@@ -702,6 +703,7 @@ def create_mcp_server(
     :param reports_list_provider: Optional callable listing archived analysis reports.
     :param report_detail_provider: Optional callable returning one archived analysis report.
     :param refresh_status_provider: Optional callable reading a booking refresh by request ID.
+    :param journal_source_label: German display name of the selected journal source.
     :return: Configured ``MCPServer`` instance.
     """
     server = MCPServer(
@@ -818,13 +820,13 @@ def create_mcp_server(
         :raises ToolError: With a German message on invalid filters or unexpected errors.
         """
         if journal_provider is None:
-            return _journal_unavailable(JOURNAL_NOT_CONFIGURED_MESSAGE)
+            return _journal_unavailable(journal_not_configured_message(journal_source_label))
         try:
             result = journal_provider()
         except Exception as exc:
-            # Never expose Sheet credentials, URLs or exception details.
+            # Never expose credentials, URLs, paths or exception details.
             logger.error("mcp_tool_error tool=list_transactions type=%s", type(exc).__name__)
-            return _journal_unavailable(JOURNAL_UNAVAILABLE_MESSAGE)
+            return _journal_unavailable(journal_unavailable_message(journal_source_label))
         try:
             return transactions_payload(
                 result,
@@ -835,6 +837,7 @@ def create_mcp_server(
                 to_date=to_date,
                 page=page,
                 page_size=page_size,
+                source_label=journal_source_label,
             )
         except ToolError:
             raise
@@ -1563,6 +1566,7 @@ def create_mcp_app(
     booking_service: BookingService | None = None,
     watchlist_change_service: WatchlistChangeService | None = None,
     refresh_client: RequestClient | None = None,
+    journal_source_label: str = "Sheet",
 ) -> ASGIApp:
     """Build the authenticated, stateless JSON Streamable HTTP ASGI app for ``/mcp``.
 
@@ -1573,6 +1577,7 @@ def create_mcp_app(
     :param journal_reader: Optional callable returning a ``JournalReadResult`` for ``attempted_at``.
     :param report_store: Optional read-only report archive repository (never from the snapshot).
     :param refresh_client: Optional request client for reading status without a booking service.
+    :param journal_source_label: German display name of the selected journal source.
     :return: Wrapped ASGI application ready for uvicorn or an in-memory test client.
     """
     coordinator = SnapshotCoordinator(source, clock=clock, demo=source.name == "demo")
@@ -1609,6 +1614,7 @@ def create_mcp_app(
         performance_provider=lambda: read_performance(coordinator, lock),
         risk_provider=lambda: read_risk(coordinator, lock),
         journal_provider=cached_journal.read if cached_journal is not None else None,
+        journal_source_label=journal_source_label,
         search_provider=lambda query: read_search_shares(coordinator, lock, query),
         watchlist_provider=lambda in_depot, bottom_candidate, page, page_size: read_watchlist(
             coordinator,

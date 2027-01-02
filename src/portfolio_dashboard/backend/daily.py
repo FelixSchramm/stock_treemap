@@ -6,7 +6,7 @@ import os
 import sqlite3
 import warnings
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -18,10 +18,13 @@ from zoneinfo import ZoneInfo
 from portfolio_dashboard import local_source
 from portfolio_dashboard.analysis_report_capture import load_report_store
 from portfolio_dashboard.analysis_report_store import ReportStoreError
-from portfolio_dashboard.config import AppConfig
+from portfolio_dashboard.config import AppConfig, SourceKind
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
 from portfolio_dashboard.instruments import VerifiedListing
-from portfolio_dashboard.journal_source import SheetsJournalSource
+from portfolio_dashboard.journal_source import (
+    build_journal_source,
+    journal_source_label,
+)
 from portfolio_dashboard.local_source import build_local_coordinator
 from portfolio_dashboard.market_data import (
     FxObservation,
@@ -157,6 +160,16 @@ class _StoredCloseProvider:
         return completed
 
 
+def _depot_refresh_error(config: AppConfig, depot: DashboardBundle) -> str:
+    """Return a safe operator-facing error message naming the selected source."""
+    if config.source.kind is SourceKind.JOURNAL_DB:
+        for warning in depot.snapshot.warnings:
+            if warning.code == "journal_unavailable":
+                return f"Depot-Daten konnten nicht aktualisiert werden: {warning.message}"
+        return "Depot-Daten konnten nicht aus der Journaldatenbank aktualisiert werden."
+    return "Depot-Daten konnten nicht aktualisiert werden."
+
+
 def _load_bundles(
     config: AppConfig,
     stored_closes: DailyCloses | None = None,
@@ -166,7 +179,7 @@ def _load_bundles(
     DashboardBundle, WatchlistBundle | None, tuple[VerifiedListing, ...],
     dict[Instrument, PriceHistory], JournalReadResult | None,
 ]:
-    """Refresh both configured sources using one authenticated read-only session.
+    """Refresh the configured sources without creating a Google session for ``journal_db``.
 
     :param config: Application runtime configuration.
     :param stored_closes: Stored completed closes used to fill dropped provider bars.
@@ -182,13 +195,23 @@ def _load_bundles(
             """Wrap a coordinator provider so only ``history()`` adds stored closes."""
             return _StoredCloseProvider(provider, stored_closes, calendars, filled)
 
-    with closing(build_readonly_session(config.source.credentials_file)) as session:
+    use_db = config.source.kind is SourceKind.JOURNAL_DB
+    session_ctx = (
+        nullcontext(None)
+        if use_db
+        else closing(build_readonly_session(config.source.credentials_file))
+    )
+    with session_ctx as session:
         coordinator = build_local_coordinator(config, session=session, provider_wrapper=wrapper)
         depot = coordinator.load(refresh=True)
         if not depot.available or depot.using_cached_stand:
-            raise _DailyError("Depot-Daten konnten nicht aktualisiert werden.")
-        watchlist_coordinator = build_local_watchlist_coordinator(
-            config, session=session, provider_wrapper=wrapper
+            raise _DailyError(_depot_refresh_error(config, depot))
+        watchlist_coordinator = (
+            None
+            if use_db
+            else build_local_watchlist_coordinator(
+                config, session=session, provider_wrapper=wrapper
+            )
         )
         watchlist = watchlist_coordinator.load(refresh=True) if watchlist_coordinator else None
         if watchlist is not None and (not watchlist.available or watchlist.using_cached_stand):
@@ -206,9 +229,11 @@ def _load_bundles(
 
 
 def _load_leverage(config: AppConfig, now: datetime) -> LeverageReadResult:
-    """Read the optional leverage inputs with a session of their own."""
+    """Read the optional leverage inputs from the selected journal source."""
+    if config.source.kind is SourceKind.JOURNAL_DB:
+        return build_journal_source(config.source, local_source.DEPOT_VENUES).read_leverage(now)
     with closing(build_readonly_session(config.source.credentials_file)) as session:
-        source = SheetsJournalSource(config.source, session, local_source.DEPOT_VENUES)
+        source = build_journal_source(config.source, local_source.DEPOT_VENUES, session=session)
         return source.read_leverage(now)
 
 
@@ -413,19 +438,24 @@ def run_steps(
     failure = "Backend-Konfiguration konnte nicht geladen werden."
     try:
         settings = settings_loader()
+        source_label = journal_source_label(settings.app_config.source.kind)
         reasons = []
         depot = journal = watchlist = None
         histories = {}
         for step in steps:
             match step:
                 case "depot-watchlist":
-                    failure = "Depot und Watchlist konnten nicht geladen werden."
+                    failure = (
+                        "Depot konnte nicht aus der Journaldatenbank geladen werden."
+                        if settings.app_config.source.kind is SourceKind.JOURNAL_DB
+                        else "Depot und Watchlist konnten nicht geladen werden."
+                    )
                     with db:
                         stored_closes = load_daily_closes(db)
                     depot, watchlist, listings, histories, journal = _load_bundles(
                         settings.app_config, stored_closes, day=day)
                     if _partial(depot, watchlist):
-                        reasons.append("Sheet- oder Kursdaten sind unvollständig.")
+                        reasons.append(f"{source_label}- oder Kursdaten sind unvollständig.")
                     failure = "Der Tagesstand konnte nicht gespeichert werden."
                     written_at = clock()
                     with db:

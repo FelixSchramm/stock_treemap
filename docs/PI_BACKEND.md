@@ -72,7 +72,7 @@ Datenbankverzeichnis muss bereits existieren und dem Betreiber vorbehalten sein.
 | `PORTFOLIO_HOLDINGS_TTL_SECONDS` | Nein | Abruffrist für Bestände, standardmäßig 300 Sekunden. |
 | `PORTFOLIO_HISTORY_TTL_SECONDS` | Nein | Abruffrist für Kurshistorien, standardmäßig 21 600 Sekunden. |
 | `PORTFOLIO_FUNDAMENTALS_TTL_SECONDS` | Nein | Abruffrist für Fundamentaldaten, standardmäßig 86 400 Sekunden. Für spätere Schritte vorgesehen. |
-| `PORTFOLIO_SOURCE` | Nein | Standard ist `google_sheets`. `journal_db` erfordert `JOURNAL_DB_FILE` und wird bis zur Anbindung des Datenbank-Readers abgelehnt. |
+| `PORTFOLIO_SOURCE` | Nein | Standard ist `google_sheets`. `journal_db` erfordert `JOURNAL_DB_FILE` und liest Depot, Rendite, Risiko und Hebeldaten aus der [Journaldatenbank](JOURNAL_DB.md), ohne eine Google-Sitzung aufzubauen. |
 | `JOURNAL_DB_FILE` | Für `journal_db` | Absoluter Pfad zur privaten [Journaldatenbank](JOURNAL_DB.md). |
 | `PORTFOLIO_PROVIDER` | Nein | Unterstützter Wert und Standard ist `yfinance`. |
 | `SEC_USER_AGENT` | Nein | Kontaktkennung für SEC-Abrufe, etwa `<Name und Kontakt>`. |

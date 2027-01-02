@@ -5,18 +5,19 @@ Eigene SQLite-Datei für das Depot-Journal (Epic #477, [ADR 0018](adr/0018-journ
 ## Einstellung
 
 Backend und MCP-Dienst lesen das Journal standardmäßig aus dem Sheet
-(`PORTFOLIO_SOURCE=google_sheets`). Die Auswahl `PORTFOLIO_SOURCE=journal_db`
-setzt `JOURNAL_DB_FILE` voraus. Beim Start wird sie bis zur Anbindung von
-Nachtlauf und MCP-Dienst mit „Die Journaldatenbank steht als PORTFOLIO_SOURCE noch nicht zur Verfügung.“
-abgelehnt. Für diese Prüfung sind weder Sheet-ID noch Google-Zugangsdaten nötig.
+(`PORTFOLIO_SOURCE=google_sheets`). Mit `PORTFOLIO_SOURCE=journal_db` und
+`JOURNAL_DB_FILE` lesen Nachtlauf und MCP-Dienst (`list_transactions`) das
+Journal aus der Datenbank, ohne eine Google-Sitzung aufzubauen; Sheet-ID und
+Google-Zugangsdaten können dabei fehlen. Buchungstools und Watchlist bleiben
+außen vor. Der CLI-Befehl `journal_db export` liest weiterhin nur das Sheet.
 
 Der schreibgeschützte Leser `DatabaseJournalSource` in
-`portfolio_dashboard.journal_source` ist schon vorhanden. Er öffnet eine
-bestehende Datenbank mit aktuellem Schema, liest Instrumente, gültige
-Buchungen, manuelle Kurse, Watchlist und Hebeldaten in einem SQLite-Snapshot
-und wertet sie über `build_portfolio` aus. Fehlt die Datei, ist sie gesperrt,
-hat sie ein anderes Schema oder enthält sie einen unlesbaren Wert, gilt der
-Lesevorgang als fehlgeschlagen (`journal_unavailable`), nicht als leeres Depot.
+`portfolio_dashboard.journal_source` öffnet eine bestehende Datenbank mit
+aktuellem Schema, liest Instrumente, gültige Buchungen, manuelle Kurse,
+Watchlist und Hebeldaten in einem SQLite-Snapshot und wertet sie über
+`build_portfolio` aus. Fehlt die Datei, ist sie gesperrt, hat sie ein anderes
+Schema oder enthält sie einen unlesbaren Wert, gilt der Lesevorgang als
+fehlgeschlagen (`journal_unavailable`), nicht als leeres Depot.
 
 `JOURNAL_DB_FILE` enthält den absoluten Pfad der laufenden Datenbank. Ohne die Variable bleiben Zugriffe auf die laufende Datei aus. Erlaubt ist nur ein privater Ort:
 

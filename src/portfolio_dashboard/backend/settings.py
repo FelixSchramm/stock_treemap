@@ -34,20 +34,26 @@ class BackendSettings:
     performance_start: date | None = field(default=None, repr=False)
 
 
-def validate_journal_source(values: Mapping[str, str]) -> None:
+def validate_journal_source(values: Mapping[str, str]) -> SourceKind:
     """Validate the journal source selection at startup.
 
     :param values: Environment mapping containing the journal source settings.
-    :raises ConfigurationError: The source is unknown, incomplete or unavailable.
+    :return: Validated ``SourceKind`` (``GOOGLE_SHEETS`` or ``JOURNAL_DB``).
+    :raises ConfigurationError: The source is unknown or incomplete.
     """
     kind = _text(values, "PORTFOLIO_SOURCE", SourceKind.GOOGLE_SHEETS)
     if kind == SourceKind.JOURNAL_DB:
         _required(values, "JOURNAL_DB_FILE")
-        raise ConfigurationError(
-            "Die Journaldatenbank steht als PORTFOLIO_SOURCE noch nicht zur Verfügung."
-        )
-    if kind != SourceKind.GOOGLE_SHEETS:
-        raise ConfigurationError("Nicht unterstützte Quelle: PORTFOLIO_SOURCE.")
+        return SourceKind.JOURNAL_DB
+    if kind == SourceKind.GOOGLE_SHEETS:
+        return SourceKind.GOOGLE_SHEETS
+    raise ConfigurationError("Nicht unterstützte Quelle: PORTFOLIO_SOURCE.")
+
+
+def _validate_provider(values: Mapping[str, str]) -> None:
+    """Require the supported market data provider."""
+    if _text(values, "PORTFOLIO_PROVIDER", Provider.YFINANCE) != Provider.YFINANCE:
+        raise ConfigurationError("Nicht unterstützter Provider: PORTFOLIO_PROVIDER.")
 
 
 def load_sheet_source(values: Mapping[str, str]) -> SourceConfig:
@@ -56,8 +62,7 @@ def load_sheet_source(values: Mapping[str, str]) -> SourceConfig:
     :param values: Environment mapping containing the backend source variables.
     :return: Validated ``SourceConfig`` for Google Sheets access.
     """
-    if _text(values, "PORTFOLIO_PROVIDER", Provider.YFINANCE) != Provider.YFINANCE:
-        raise ConfigurationError("Nicht unterstützter Provider: PORTFOLIO_PROVIDER.")
+    _validate_provider(values)
     sheet_id = _required(values, "PORTFOLIO_SHEET_ID")
     credentials_file = _required(values, "PORTFOLIO_SHEETS_CREDENTIALS_FILE")
     watchlist_range = _text(values, "PORTFOLIO_WATCHLIST_RANGE") or None
@@ -89,7 +94,7 @@ def load_settings(values: Mapping[str, str] | None = None) -> BackendSettings:
     :return: Validated immutable ``BackendSettings``.
     """
     values = os.environ if values is None else values
-    validate_journal_source(values)
+    source_kind = validate_journal_source(values)
     db_path = load_db_path(values)
     try:
         pause = float(values.get("DEPOT_FETCH_PAUSE", "1"))
@@ -115,10 +120,18 @@ def load_settings(values: Mapping[str, str] | None = None) -> BackendSettings:
                 "PORTFOLIO_PERFORMANCE_START muss ein gültiges Datum im Format JJJJ-MM-TT sein."
             ) from None
     base_config = load_config(ChainMap({"PORTFOLIO_MODE": Mode.LOCAL}, values))
-    source = replace(
-        load_sheet_source(values),
-        fundamentals_file=base_config.source.fundamentals_file,
-    )
+    if source_kind is SourceKind.JOURNAL_DB:
+        _validate_provider(values)
+        source = SourceConfig(
+            SourceKind.JOURNAL_DB,
+            fundamentals_file=base_config.source.fundamentals_file,
+            journal_db_file=_required(values, "JOURNAL_DB_FILE"),
+        )
+    else:
+        source = replace(
+            load_sheet_source(values),
+            fundamentals_file=base_config.source.fundamentals_file,
+        )
     app_config = replace(base_config, source=source)
     return BackendSettings(
         db_path, app_config, pause, fred_series,

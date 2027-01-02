@@ -550,3 +550,135 @@ def test_ac6_ambiguous_name_returns_candidates_instead_of_guessing():
     lower_res = transactions_payload(lower_journal, name="Lowercase")
     assert lower_res["ambiguous"] is False
     assert [row["txn_id"] for row in lower_res["transactions"]] == ["L01"]
+
+
+@pytest.mark.disable_socket
+def test_ac5_list_transactions_parity_and_paging_across_sources(tmp_path, monkeypatch):
+    """AC5: Sheet and journal_db return the exact same bookings, order and pages without Google access."""
+    from test_journal_source_db import _import_into, _sheet_payload
+    from test_watchlist_refresh import Response, Session, local_values
+
+    from portfolio_dashboard.backend.settings import load_settings
+    from portfolio_dashboard.journal_source import SheetsJournalSource
+    from portfolio_dashboard.local_source import DEPOT_VENUES
+    from portfolio_dashboard.sheet_tables import (
+        INSTRUMENT_COLUMNS,
+        PRICE_COLUMNS,
+        TRANSACTION_COLUMNS,
+    )
+
+    for key in ("PORTFOLIO_SNAPSHOT_DIR", "DEPOT_SNAPSHOT_DIR", "JOURNAL_BACKUP_KEY_FILE"):
+        monkeypatch.delenv(key, raising=False)
+    frozen = {
+        "version": 1,
+        "watchlist_header_row": 4,
+        "tables": {
+            "instrumente": [
+                list(INSTRUMENT_COLUMNS),
+                ["XX0000000012", "Synthetic Beta", "Aktie", "share", "", "", "Growth", "NYSE:BET", "BET", "NYQ", "USD", "2026-01-01"],
+                ["XX0000000011", "Synthetic Alpha", "Aktie", "share", "", "", "Core", "ETR:ALP", "ALP.DE", "GER", "EUR", "2026-01-01"],
+            ],
+            "transaktionen": [
+                list(TRANSACTION_COLUMNS),
+                ["T00001", "2026-01-02", "XX0000000011", "Kauf", 5, "", "1,00", "", 50],
+                # Same-day booking ordering must match by txn_id desc regardless of input order.
+                ["T00003", "2026-01-03", "XX0000000011", "Kauf", 2, "", "", "", 24],
+                ["T00002", "2026-01-03", "XX0000000011", "Verkauf", 1, "", "0,50", "1,25", 15],
+                ["T00004", "2026-01-04", "XX0000000011", "Ausbuchung", 1],
+                ["T00005", "2026-01-04", "XX0000000012", "Einbuchung", 1, "", "", "", "", "T00004"],
+            ],
+            "kurse_manuell": [list(PRICE_COLUMNS)],
+        },
+    }
+    private_dir = tmp_path / "private_mcp"
+    private_dir.mkdir(mode=0o700)
+    db_path = private_dir / "journal.db"
+    _import_into(db_path, frozen)
+
+    raw = frozen["tables"]
+    sheet_session = Session(
+        Response(_sheet_payload((raw["instrumente"], raw["transaktionen"], raw["kurse_manuell"]))),
+    )
+    sheet_source = SheetsJournalSource(load_settings(local_values()).app_config.source, sheet_session, DEPOT_VENUES)
+
+    monkeypatch.setattr(
+        mcp_main,
+        "build_readonly_session",
+        lambda *_: pytest.fail("Google session must not be built for journal_db"),
+    )
+    db_reader = mcp_main._build_journal_reader({
+        "PORTFOLIO_SOURCE": "journal_db",
+        "JOURNAL_DB_FILE": str(db_path),
+    })
+    assert db_reader is not None
+
+    sheet_app = create_mcp_app(
+        SnapshotSource.from_demo(), _settings(), clock=lambda: DEMO_NOW,
+        journal_reader=sheet_source.read_journal,
+        journal_source_label="Sheet",
+    )
+    db_app = create_mcp_app(
+        SnapshotSource.from_demo(), _settings(), clock=lambda: DEMO_NOW,
+        journal_reader=db_reader,
+        journal_source_label="Journaldatenbank",
+    )
+    queries = (
+        {"page": 1, "page_size": 2},
+        {"page": 2, "page_size": 2},
+        {"page": 3, "page_size": 2},
+        {"isin": "XX0000000011", "kind": "Kauf"},
+        {"from_date": "2026-01-03", "to_date": "2026-01-03"},
+        {"name": "Synthetic Beta"},
+    )
+    with TestClient(sheet_app, base_url=BASE_URL) as s_client, TestClient(
+        db_app, base_url=BASE_URL
+    ) as d_client:
+        for idx, query in enumerate(queries, start=1):
+            s_err, s_data = _call_tool(s_client, "list_transactions", query, req_id=idx)
+            d_err, d_data = _call_tool(d_client, "list_transactions", query, req_id=idx)
+            assert s_err is False and d_err is False
+            assert d_data == s_data
+
+
+def test_mcp_journal_db_unavailable_hides_path_and_keeps_other_tools(tmp_path, monkeypatch):
+    """Unavailable journal_db affects only list_transactions, names Journaldatenbank and leaks no path."""
+    for key in ("PORTFOLIO_SNAPSHOT_DIR", "DEPOT_SNAPSHOT_DIR", "JOURNAL_BACKUP_KEY_FILE"):
+        monkeypatch.delenv(key, raising=False)
+    private_dir = tmp_path / "private_missing"
+    private_dir.mkdir(mode=0o700)
+    missing_db = private_dir / "missing_secret.sqlite"
+    monkeypatch.setattr(
+        mcp_main,
+        "build_readonly_session",
+        lambda *_: pytest.fail("Google session must not be built for journal_db"),
+    )
+    reader = mcp_main._build_journal_reader({
+        "PORTFOLIO_SOURCE": "journal_db",
+        "JOURNAL_DB_FILE": str(missing_db),
+    })
+    assert reader is not None
+    app = create_mcp_app(
+        SnapshotSource.from_demo(), _settings(), clock=lambda: DEMO_NOW,
+        journal_reader=reader,
+        journal_source_label="Journaldatenbank",
+    )
+    with TestClient(app, base_url=BASE_URL) as client:
+        assert _call_tool(client, "get_status", req_id=1)[1]["last_run"]["status"] == "ok"
+        assert _call_tool(client, "get_depot", req_id=2)[1]["available"] is True
+        err, txns = _call_tool(client, "list_transactions", req_id=3)
+    assert err is False
+    assert txns["available"] is False
+    assert txns["code"] == "journal_unavailable"
+    assert "Journaldatenbank" in txns["reason"]
+    assert str(missing_db) not in txns["reason"]
+    assert missing_db.name not in txns["reason"]
+    assert str(private_dir) not in txns["reason"]
+
+    unconfigured = create_mcp_app(
+        SnapshotSource.from_demo(), _settings(), clock=lambda: DEMO_NOW,
+        journal_source_label="Journaldatenbank",
+    )
+    with TestClient(unconfigured, base_url=BASE_URL) as client:
+        res = _call_tool(client, "list_transactions")[1]
+    assert res["available"] is False
+    assert res["reason"] == "Buchungsjournal (Journaldatenbank) ist nicht konfiguriert."
