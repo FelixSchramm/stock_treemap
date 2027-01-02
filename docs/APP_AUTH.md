@@ -111,6 +111,13 @@ beendet diese Browsersitzung. Abgewiesene Provider-Prüfungen beim Tausch ergebe
 eine allgemeine 401-Antwort, ein Fehler der Kontozuordnung eine allgemeine
 503-Antwort.
 
+Je Konto sind drei Sitzungen gleichzeitig möglich; die vierte Anmeldung beendet
+die älteste Sitzung desselben Kontos. Insgesamt hält der Server höchstens 1024
+Sitzungen und entfernt abgelaufene zuerst. Sind alle Plätze mit aktiven Sitzungen
+belegt, erhält eine zusätzliche Anmeldung dieselbe allgemeine 503-Antwort. Nur der
+Besitzer kommt dann noch hinein: Seine Anmeldung beendet die älteste Sitzung eines
+anderen Kontos.
+
 ## Freigabe neuer Konten
 
 Anmelden und ein Konto anlegen darf jeder, hinein lässt nur der Besitzer. Ein
