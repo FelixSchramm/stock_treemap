@@ -1,6 +1,6 @@
 ---
 next_role: WORKER
-current_issue: 490
+current_issue: 491
 current_pr: null
 integration_branch: agents/journal-source
 issues: [490, 491, 492, 493, 494, 693, 694, 495, 695, 696]
@@ -13,7 +13,7 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Done
 
-- (nothing yet — relay initialized)
+- #490: common journal source contract with the Sheet as default (PR #697, merged).
 
 ## In progress
 
@@ -21,13 +21,14 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## Next step
 
-- Start with issue **#490** as `WORKER`.
+- Start with issue **#491** (read the journal from the database) as `WORKER`.
 
 ## Open questions / decisions taken
 
-- <Record any environment constraints or conservative assumptions taken during autonomous sessions.>
+- (none)
 
 ## Known pitfalls
 
 - Never force-push `agents/journal-source`.
 - Issue PRs target `agents/journal-source`, not the default branch; the reviewer closes issues manually after merging.
+- Run `tests/test_runtime_guard.py` when imports of `local_source.py`, `watchlist_refresh.py` or `journal_source.py` change.

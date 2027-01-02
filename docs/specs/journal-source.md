@@ -34,3 +34,8 @@ database, and confirmed bookings can go to the database. The Sheet stays the sou
 - **Active marker**: entry in the database that says since when it is the journal that accepts changes.
 - **Clean day**: a day whose nightly comparison ran and found no difference.
 - **Copy**: three tabs in the Sheet, written from the database and never read back.
+
+## Learnings
+- `journal_source.py` holds the `JournalSource` protocol (`read_journal`, `watchlist_reader`, `read_leverage`) and `SheetsJournalSource`. `watchlist_reader` is `None` when the source has no watchlist. Sources are built in `local_source.py`, `watchlist_refresh.py`, `backend/daily.py` (`_load_leverage`) and `mcp_server/__main__.py`.
+- The app imports `local_source.py` and `watchlist_refresh.py`, so `journal_source.py` imports `sheets_adapter` only inside functions or under `TYPE_CHECKING`. `tests/test_runtime_guard.py` fails otherwise.
+- `backend/settings.py::validate_journal_source` is the one check of `PORTFOLIO_SOURCE`, used by `load_settings`, the MCP start (not with `--demo`) and `journal_db export`. It still refuses `journal_db`, and the export must stay usable once that changes.
