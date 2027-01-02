@@ -38,7 +38,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool
 from starlette._utils import get_route_path
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.gzip import GZipMiddleware
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -718,6 +718,13 @@ def create_app(
         public_routes = install_public_login(
             app, static_files, app_auth.product, dashboard=source is not None, owner_only=owner_only,
         )
+
+        @app.get("/health")
+        async def health() -> PlainTextResponse:
+            """Answer platform probes independently of storage and authentication."""
+            return PlainTextResponse("ok")
+
+        public_routes |= {("GET", "/health")}
         sign_in_pages = {"/dashboard"} if source is not None else set()
         if not owner_only:
             install_account_page(app, static_files, app_auth.product)

@@ -123,8 +123,10 @@ uv run --locked --extra firebase-auth python -m portfolio_dashboard.web.hosted \
   --ssl-certfile <Zertifikat> --ssl-keyfile <Schlüssel>
 ```
 
-Ohne `--host` und `--port` gelten `DEPOT_WEB_HOST` (Vorgabe `127.0.0.1`) und `DEPOT_WEB_PORT`
-(Vorgabe `8505`). `--ssl-certfile` und `--ssl-keyfile` müssen gemeinsam angegeben werden.
+Ohne `--host` und `--port` gelten `DEPOT_WEB_HOST` (Vorgabe `127.0.0.1`) und `DEPOT_WEB_PORT`.
+Ohne `DEPOT_WEB_PORT` gilt `PORT` der Hosting-Plattform oder `8505`. Der
+[Web-Container](CONTAINER.md#hosted-web-app) bindet standardmäßig an `0.0.0.0`.
+`--ssl-certfile` und `--ssl-keyfile` müssen gemeinsam angegeben werden.
 Uvicorn läuft immer mit `proxy_headers=False`, `access_log=False` und `ws="none"`.
 
 Fehlversuche bleiben geschlossen: Fehlende, ungültige oder widersprüchliche Pflichteinstellungen

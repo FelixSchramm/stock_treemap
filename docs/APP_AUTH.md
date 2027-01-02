@@ -339,6 +339,7 @@ Netzregeln für Schreibaufrufe.
 | Methode | Route | Einstufung | Hinweis |
 | --- | --- | --- | --- |
 | `GET` | `/` | öffentlich | Anmeldeseite ohne Depotdaten. |
+| `GET` | `/health` | öffentlich | Liveness mit konstantem Text `ok`, unabhängig vom Snapshot-Speicher. |
 | `GET` | `/static/tokens.css` | öffentlich | Farb- und Typografievariablen. |
 | `GET` | `/static/app.css` | öffentlich | Basisstil der Seite. |
 | `GET` | `/static/auth.css` | öffentlich | Stil der Anmeldung. |

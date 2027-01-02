@@ -61,3 +61,46 @@ docker rm -f pd-check && docker rmi portfolio-dashboard:check
 ```
 
 Nur Basis-Image und Paketinstallation benötigen Netzwerk. Der Demo-Lauf ruft weder Sheets noch Kursanbieter auf. Healthcheck und Image-Inhalt am Zielhost bleiben Teil von #34.
+
+## Hosted-Web-App
+
+Das Ziel `web` desselben Dockerfiles enthält das Extra `firebase-auth`. Es startet
+`python -m portfolio_dashboard.web.hosted` als UID 10001 und bindet im Container an
+`0.0.0.0`. Der Port kommt aus `DEPOT_WEB_PORT` oder `PORT` der Plattform, sonst
+gilt `8505`. GitHub CI baut beide Ziele und startet `web` mit synthetischen
+Einstellungen. Die Images bleiben auf dem Runner.
+
+- Die Plattform übergibt die [Hosted-Einstellungen](APP_AUTH_SETUP.md#einstellungen)
+  zur Laufzeit. Dazu gehören die Nur-Lese-Zugangsdaten für R2 und die Firebase-Identität
+  der Laufzeitumgebung. Zwischen TLS-Proxy und Container genügt HTTP mit
+  `APP_AUTH_TLS_PROXY=1` gemäß [Proxy-Regeln](APP_AUTH_SETUP.md#hosted-starten).
+- Das Root-Dateisystem kann schreibgeschützt sein. Richte ein flüchtiges,
+  für UID 10001 beschreibbares `/tmp` ein (zum Beispiel als tmpfs) und setze
+  `HOST_IDENTITY_DIR=/tmp/identity`. Der Dienst benötigt kein persistentes Volume.
+  Nach einem Neustart meldet sich der Besitzer erneut an.
+- Der öffentliche Prozesscheck ist `GET /health`. Er liefert HTTP 200 mit `ok`
+  auch bei ausgefallenem Snapshot-Speicher. Prüfe den Datenzugriff separat mit
+  einer Besitzersitzung.
+
+### Aktualisieren und zurückrollen
+
+Halte vor einer Änderung den aktuell laufenden Web-Image-Digest, die Version des
+Rechenworkers und einen vollständigen, lesbaren Snapshot dieses Stands fest. Bei
+einem Image aus einer Registry lautet die unveränderliche Referenz
+`<registry>/<image>@sha256:<digest>`. Bewahre das vorige Image und den Snapshot
+mitsamt Manifest und referenzierten Objekten bis zum Ende der Prüfung auf.
+
+1. **Aktualisieren.** Starte zuerst die Web-App mit dem neuen Digest. Ihr Reader
+   unterstützt das aktuelle und das unmittelbar vorherige Snapshot-Schema.
+   Prüfe `/health`, die öffentliche Anmeldung und als Besitzer den bisherigen
+   Datenstand. Aktualisiere erst dann den Rechenworker. Warte auf eine vollständige
+   Veröffentlichung und prüfe Schema und Zeitstempel über `/api/status` sowie
+   die Anzeige im Depot.
+2. **Zurückrollen.** Rolle zuerst den Rechenworker zurück und beende
+   Veröffentlichungen der neuen Version. Veröffentliche einen vollständigen
+   Tagesstand im vorigen Schema durch den zurückgesetzten Worker oder stelle
+   das passende Manifest mit allen referenzierten Objekten wieder her. Ein
+   veröffentlichter Live-Stand muss ebenfalls aus der alten Version stammen
+   und zum Tagesstand passen. Prüfe den vorigen Datenstand mit der noch laufenden
+   Web-App. Starte erst danach das Web-Image mit dem vorigen Digest und prüfe
+   `/health`, Anmeldung und Depot erneut.

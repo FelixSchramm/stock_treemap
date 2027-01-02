@@ -8,8 +8,8 @@ R2 settings (``R2_ENDPOINT``, ``R2_BUCKET``, ``R2_ACCESS_KEY_ID``,
 ``R2_SECRET_ACCESS_KEY``). Missing or contradictory settings end the start with a
 German message naming the setting without its value.
 
-``DEPOT_WEB_HOST`` (default ``127.0.0.1``) and ``DEPOT_WEB_PORT`` (default 8505) or
-``--host`` and ``--port`` choose the listen address. Optional ``--ssl-certfile`` and
+``DEPOT_WEB_HOST`` (default ``127.0.0.1``) and ``DEPOT_WEB_PORT`` (falls back to
+``PORT``, then 8505) or ``--host`` and ``--port`` choose the listen address. Optional ``--ssl-certfile`` and
 ``--ssl-keyfile`` must be passed together. Uvicorn keeps ``proxy_headers=False``,
 ``access_log=False`` and ``ws="none"``; with ``APP_AUTH_TLS_PROXY=1`` the app itself reads
 ``X-Forwarded-Proto`` and ``X-Forwarded-For`` (for the sign-in limit only).
@@ -208,7 +208,7 @@ def parse_cli(
     """Parse listen address and optional TLS files without echoing invalid values.
 
     :param argv: Command line arguments without the program name.
-    :param environ: Environment variables providing ``DEPOT_WEB_HOST`` and ``DEPOT_WEB_PORT`` defaults.
+    :param environ: Environment variables providing ``DEPOT_WEB_HOST``, ``DEPOT_WEB_PORT`` and ``PORT`` defaults.
     :return: Host, port and optional uvicorn TLS keyword arguments.
     """
     parser = argparse.ArgumentParser(
@@ -216,7 +216,7 @@ def parse_cli(
         description="Hosted-Web-App mit Anmeldung und Nur-Besitzer-Zugang ausliefern.",
     )
     parser.add_argument("--host", help="Bind-Adresse (Vorgabe: DEPOT_WEB_HOST oder 127.0.0.1).")
-    parser.add_argument("--port", help="Port (Vorgabe: DEPOT_WEB_PORT oder 8505).")
+    parser.add_argument("--port", help="Port (Vorgabe: DEPOT_WEB_PORT, PORT oder 8505).")
     parser.add_argument("--ssl-certfile", help="TLS-Zertifikatsdatei (zusammen mit --ssl-keyfile).")
     parser.add_argument("--ssl-keyfile", help="TLS-Schlüsseldatei (zusammen mit --ssl-certfile).")
     args = parser.parse_args(argv)
@@ -226,8 +226,14 @@ def parse_cli(
     if not host.isprintable():
         parser.error("Hosted-Konfiguration ungültig: DEPOT_WEB_HOST.")
 
-    port_source = "--port" if args.port is not None else "DEPOT_WEB_PORT"
-    raw_port = args.port.strip() if args.port is not None else environ.get("DEPOT_WEB_PORT", "").strip()
+    if args.port is not None:
+        port_source, raw_port = "--port", args.port.strip()
+    else:
+        port_source = "DEPOT_WEB_PORT"
+        raw_port = environ.get(port_source, "").strip()
+        if not raw_port:
+            port_source = "PORT"
+            raw_port = environ.get(port_source, "").strip()
     try:
         port = int(raw_port) if raw_port else DEFAULT_PORT
     except ValueError:
