@@ -433,16 +433,16 @@ def run_steps(
     failure = "Backend-Konfiguration konnte nicht geladen werden."
     try:
         settings = settings_loader()
-        source_label = journal_source_label(settings.app_config.source.kind)
         reasons = []
         depot = journal = watchlist = None
         histories = {}
         for step in steps:
             match step:
                 case "depot-watchlist":
+                    source_kind = settings.app_config.source.kind
                     failure = (
                         "Depot konnte nicht aus der Journaldatenbank geladen werden."
-                        if settings.app_config.source.kind is SourceKind.JOURNAL_DB
+                        if source_kind is SourceKind.JOURNAL_DB
                         else "Depot und Watchlist konnten nicht geladen werden."
                     )
                     with db:
@@ -450,7 +450,7 @@ def run_steps(
                     depot, watchlist, listings, histories, journal = _load_bundles(
                         settings.app_config, stored_closes, day=day)
                     if _partial(depot, watchlist):
-                        reasons.append(f"{source_label}- oder Kursdaten sind unvollständig.")
+                        reasons.append(f"{journal_source_label(source_kind)}- oder Kursdaten sind unvollständig.")
                     failure = "Der Tagesstand konnte nicht gespeichert werden."
                     written_at = clock()
                     with db:
