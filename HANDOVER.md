@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 493
-current_pr: null
+current_pr: 700
 integration_branch: agents/journal-source
 issues: [490, 491, 492, 493, 494, 693, 694, 495, 695, 696]
 ---
@@ -19,11 +19,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (none)
+- **#493** (PR #700, `issue-493-journal-db-watchlist-leverage`): read watchlist and leverage inputs from the selected source using one pinned snapshot per daily run.
 
 ## Next step
 
-- Implement **#493** as `WORKER`: read watchlist and leverage inputs from the selected source. With `journal_db` the nightly run has no watchlist yet and removes its stored results.
+- Review **PR #700** for **#493** as `REVIEWER`. Wait for GitHub CI to turn green before merging.
 
 ## Open questions / decisions taken
 
