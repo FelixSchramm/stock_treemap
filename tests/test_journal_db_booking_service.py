@@ -557,3 +557,30 @@ def test_manual_price_receipt_survives_restart_and_stale_preview_fails(journal, 
             (date(2026, 1, 7), Decimal("17.25"), "hand"),
         ]
         assert db.execute("SELECT COUNT(*) FROM kurs_manuell").fetchone() == (1,)
+
+
+def test_undo_refuses_one_leg_of_a_linked_transfer(journal, fake_backup):
+    """Undoing the recorded inflow would leave half a transfer, which a correction already refuses."""
+    with closing(open_journal(journal)) as db, db:
+        repo = JournalRepository(db)
+        leg = dict(day=date(2026, 6, 3), isin=ISIN, quantity=Decimal(1))
+        out = repo.add_booking(Booking(kind=TransactionKind.TRANSFER_OUT, **leg))
+        repo.add_booking(Booking(kind=TransactionKind.TRANSFER_IN, reference=out.txn_id, **leg))
+    service = _service(journal)
+    for preview in (service.preview_undo("T00013:1"), service.preview_correction(txn_id="T00013", remove=True)):
+        assert not preview["can_commit"]
+        assert preview["errors"][0]["code"] == "linked_transfer_manual"
+    assert not service.preview_undo("T00012:1")["can_commit"]
+
+
+def test_correction_without_an_effective_change_is_refused(journal):
+    """Repeating the stored values must not add a version to the history."""
+    preview = _service(journal).preview_correction(txn_id="T00001", changes={"units": "1.0"})
+    assert not preview["can_commit"]
+    assert preview["errors"][0]["code"] == "no_change"
+
+
+def test_correction_shows_the_default_fee_contained_in_a_derived_amount(journal):
+    """Adding a price to a booking without price and fee derives the amount with the default fee."""
+    preview = _service(journal).preview_correction(txn_id="T00001", changes={"price_eur": "10"})
+    assert (preview["after_row"]["amount_eur"], preview["after_row"]["fee_eur"]) == ("11", "1")

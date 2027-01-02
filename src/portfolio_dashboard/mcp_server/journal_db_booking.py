@@ -300,13 +300,14 @@ def _corrected_booking(
         elif "units" in fields:
             issues.append(_warning("amount_kept", "Der bisherige Betrag wurde mangels Kurs beibehalten."))
     fee = edited.fee_eur
-    if (
-        "fee_eur" not in fields and fee is None and edited.kind is before.kind
-        and edited.kind in INFLOWS and before.price_eur is not None and before.amount_eur is not None
-    ):
-        implied_fee = before.amount_eur - before.quantity * before.price_eur
-        if implied_fee >= 0:
-            fee = implied_fee
+    keep_blank_fee = False
+    if "fee_eur" not in fields and fee is None and edited.kind is before.kind and edited.kind in INFLOWS:
+        # Without a price the amount is taken as given; otherwise a default fee in it must stay visible.
+        keep_blank_fee = edited.price_eur is None
+        if before.price_eur is not None and before.amount_eur is not None:
+            implied_fee = before.amount_eur - before.quantity * before.price_eur
+            if implied_fee >= 0:
+                fee, keep_blank_fee = implied_fee, True
     price_issues: list[PlanIssue] = []
     row = _ParsedBatchRow(
         0, edited.isin, edited.day, edited.kind.value, edited.kind, edited.quantity,
@@ -316,7 +317,7 @@ def _corrected_booking(
     )
     resolved = _booking(row, today, price_issues)
     issues.extend(price_issues)
-    if resolved is not None and "fee_eur" not in fields and before.fee_eur is None and edited.kind is before.kind:
+    if resolved is not None and keep_blank_fee:
         resolved = replace(resolved, fee_eur=None)
     return resolved
 
@@ -616,10 +617,10 @@ class DatabaseBookingService(_BookingRefresh):
                 findings: list[PlanIssue] = []
                 booking = _corrected_booking(before.booking, fields, today.date(), findings)
                 issues.extend(issue for issue in findings if issue.severity is PlanIssueSeverity.ERROR)
+                if booking == replace(before.booking, anfrage_id=None):
+                    issues.append(_error("no_change", "Die Änderungen entsprechen bereits dem aktuellen Stand."))
                 warnings.extend(issue for issue in findings if issue.severity is PlanIssueSeverity.WARNING)
-            if undo_version is None and (
-                before.booking.reference or any(item.booking.reference == txn_id for item in active)
-            ):
+            if before.booking.reference or any(item.booking.reference == txn_id for item in active):
                 issues.append(_error("linked_transfer_manual", "Verknüpfte Umbuchungen müssen manuell geprüft werden."))
             if booking is not None:
                 proposed = replace(

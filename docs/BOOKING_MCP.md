@@ -36,7 +36,8 @@ neue. Eine fehlende Aktualisierung übernimmt der Nachtlauf.
   prüft die Änderung und ihre Auswirkungen auf den FIFO-Bestand. Ein optionaler
   Grund wird mit der neuen Fassung gespeichert. Bei `remove=true` entfällt
   `changes`. Entfernte Buchungen bleiben mit ihrer ursprünglichen ID in der
-  Historie.
+  Historie. Verknüpfte Umbuchungen prüft der Besitzer von Hand, auch bei einer
+  Rücknahme.
 - `list_changes(limit?)` liest die Buchungsfassungen einschließlich der ersten
   Buchung. Nutze die `change_id` für `preview_undo(change_id)`. Die Rücknahme
   kann nur an der aktuellen Fassung ansetzen und setzt die früheren Werte in
@@ -187,7 +188,7 @@ drei Blätter in einer atomaren Anfrage.
   (`REPORTS_OIDC_ISSUER` / `REPORTS_OIDC_OWNER_SUBJECT`) sind Buchungen aktiv.
   Im Demo-Modus oder bei ausgeschaltetem Schalter meldet die Vorschau, dass
   Buchungen deaktiviert sind. Eine konfigurierte `JOURNAL_DB_FILE` muss vor
-  einem Sheet-Schreibaufruf geprüft werden können. Ein gesetzter Aktivmarker
+  einem Sheet-Schreibaufruf mit aktuellem Schema lesbar sein. Ein gesetzter Aktivmarker
   sperrt Sheet-Buchungen und Sheet-Watchlist-Änderungen. Fehlt bei `JOURNAL_WRITES_ENABLED=1` eine
   Pflichtangabe, bleiben nur die Buchungstools gesperrt; der lesende MCP-Dienst
   läuft weiter. Dasselbe gilt bei einer ungültigen Layoutdatei; die Tools
