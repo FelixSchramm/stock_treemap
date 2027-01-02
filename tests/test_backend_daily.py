@@ -125,10 +125,9 @@ def sources(settings, monkeypatch):
 
     def build_depot(config, session, *, provider_wrapper=None, source=None):
         """Capture the real coordinator so AC1 can compare persisted and computed bundles."""
-        kwargs = {"provider_wrapper": provider_wrapper}
-        if source is not None:
-            kwargs["source"] = source
-        coordinator = build(config, session=session, **kwargs)
+        coordinator = build(
+            config, session=session, provider_wrapper=provider_wrapper, source=source
+        )
         coordinators.append(coordinator)
         return coordinator
 

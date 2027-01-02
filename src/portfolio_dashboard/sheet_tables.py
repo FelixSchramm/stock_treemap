@@ -312,7 +312,6 @@ def leverage_from_inputs(
         if (
             isin is None
             or direction not in ("long", "short")
-            or len(numbers) != 6
             or any(
                 number is None or not number.is_finite() or number <= 0
                 for number in numbers

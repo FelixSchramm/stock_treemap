@@ -800,7 +800,7 @@ def _seed_restore_drill_environment(tmp_path: Path, monkeypatch):
             last_checked_at=sunday,
         )
 
-    def fake_load_bundles(config, stored_closes, *, day):
+    def fake_load_bundles(config, stored_closes, *, day, source=None):
         snapshot = PortfolioSnapshot(
             sunday,
             SnapshotStatus.COMPLETE,
