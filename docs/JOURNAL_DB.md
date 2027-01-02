@@ -66,6 +66,7 @@ if path is not None:  # Ohne JOURNAL_DB_FILE ist die Funktion aus.
 - Migration `0006` ergänzt die leere Tabelle `journal_aktiv`. Sie kann genau einen Eintrag mit dem Aktivierungszeitpunkt in UTC aufnehmen. Alle vorhandenen Zeilen bleiben erhalten. Die Migration aktiviert die Datenbank nicht. `tests/test_journal_db_booking_service.py` prüft das Upgrade von Schema 5, den Zeilenerhalt und die Integritätsregeln an einer temporären Datei.
 - Migration `0007` erhält bestehende Watchlist-Mitgliedschaften und ergänzt den Mitgliedschaftsstatus, die Fassung sowie Belege für bestätigte manuelle Kurse. Bestehende Kurszeilen und Buchungsfassungen bleiben erhalten. Hinweise zur Bestätigung stehen im [MCP-Handbuch](BOOKING_MCP.md#korrekturen-watchlist-und-manuelle-kurse).
 - Migration `0008` ergänzt die leere Tabelle `journal_vergleich` für den [nächtlichen Vergleich](#nächtlicher-vergleich). Das Upgrade von Schema 7 ist additiv. `tests/test_journal_db_compare.py` prüft Zeilenerhalt, Integrität und die Regeln der Tabelle an einer temporären Datei.
+- Migration `0009` ergänzt die leere Tabelle `journal_wechsel` für den Stand bei der [Umstellung](#umstellung) und den Export für den Rückweg. Das Upgrade von Schema 8 ist additiv. `tests/test_journal_db_switch.py` prüft Zeilenerhalt, Integrität und die Regeln der Tabelle an einer temporären Datei.
 
 ## Buchungen und Fassungen
 
@@ -249,6 +250,106 @@ Schritt 2 und 3 gelten für beide Dienste: `~/.config/depot-mcp.env` für die Ko
 - Die Kopie läuft nach jeder gespeicherten Buchung, Korrektur oder Rücknahme (nicht bei manuellen Kursen) sowie nach der Veröffentlichung des Tageslaufs. Watchlist-Änderungen erscheinen bei der nächsten Buchung oder beim nächsten Tageslauf.
 - Schlägt die Kopie fehl, bleibt die Buchung in der Datenbank gespeichert; die MCP-Antwort meldet im Feld `sheet_copy` den ausstehenden Stand (`status: "pending"`). Im Sheet bleibt so lange der vorige Stand mit seinem Zeitpunkt stehen. Der nächste Lauf schreibt den vollständigen Stand erneut und repariert die Kopie.
 
+## Umstellung
+
+Dieser Abschnitt führt den Eigentümer Schritt für Schritt durch die Vorbereitung, den Wechsel auf `journal_db`, die Kontrolle danach und den Rückweg zum Sheet. Die Befehle setzen die Aktiv-Markierung in der Datenbank; `PORTFOLIO_SOURCE` und den Neustart der Dienste übernimmt der Eigentümer selbst.
+
+Zwischen gesetzter Aktiv-Markierung und umgestelltem `PORTFOLIO_SOURCE` (oder umgekehrt) können weder Sheet noch Datenbank beschrieben werden. Dieser Zustand ist gewollt und verhindert doppelte Änderungen.
+
+### Einstellungen
+
+Nachtlauf und MCP-Dienst lesen getrennte Umgebungsdateien: `~/.config/depot-backend.env` für das Backend und `~/.config/depot-mcp.env` für den MCP-Dienst. Alle hier genannten Variablen stehen als Referenz in `.env.example`.
+
+| Einstellung | Datei | Bedeutung | Standard |
+|---|---|---|---|
+| `PORTFOLIO_SOURCE` | beide | Journalquelle: `google_sheets` oder `journal_db`. | `google_sheets` |
+| `JOURNAL_DB_FILE` | beide | Absoluter Pfad zur privaten Journaldatenbank (Verzeichnis 0700, Datei 0600). | leer (aus) |
+| `JOURNAL_COMPARE_ENABLED` | `depot-backend.env` | Mit `1` läuft der [nächtliche Vergleich](#nächtlicher-vergleich) bei `PORTFOLIO_SOURCE=google_sheets`. | leer (aus) |
+| `JOURNAL_SHEET_COPY_ENABLED` | beide | Mit `1` schreibt die Anwendung die [schreibgeschützte Kopie im Sheet](#schreibgeschützte-kopie-im-sheet) bei aktivem `journal_db`. | leer (aus) |
+| `JOURNAL_BACKUP_KEY_FILE` | beide | Absoluter Pfad der privaten 32-Byte-Schlüsseldatei (0600) für die [verschlüsselte Sicherung](#verschlüsselte-sicherung). | leer (aus) |
+| `JOURNAL_WRITES_ENABLED` | `depot-mcp.env` | Mit `1` sind bestätigte Buchungen, Korrekturen, Watchlist-Änderungen und manuelle Kurse über den MCP-Dienst erlaubt. | leer (aus) |
+| `JOURNAL_WRITER_SHEET_ID` | beide | Sheet-ID für die getrennten Schreibzugangsdaten (Buchungen und schreibgeschützte Kopie; Fallback `WATCHLIST_WRITER_SHEET_ID`). | leer |
+| `JOURNAL_WRITER_CREDENTIALS_FILE` | beide | Pfad zur getrennten Schreib-Schlüsseldatei (Fallback `WATCHLIST_WRITER_CREDENTIALS_FILE`). | leer |
+| `PORTFOLIO_SHEET_ID` | beide | Sheet-ID für Vergleichsphase, Export und den Abgleich der Kopie. | leer |
+| `PORTFOLIO_SHEETS_CREDENTIALS_FILE` | beide | Nur-Lese-Servicekonto für Vergleichsphase und Export. | leer |
+| `PORTFOLIO_WATCHLIST_RANGE` | beide | Optionaler A1-Bereich der Watchlist in Vergleichsphase und Export; bei `journal_db` ungenutzt. | leer |
+
+Die R2-Zugangsdaten (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`) für die verschlüsselte Sicherung sind im [Pi-Backend](PI_BACKEND.md#umgebung) dokumentiert.
+
+### Vergleichsphase
+
+1. Private Journaldatenbank anlegen, aktuellen Stand aus dem Sheet exportieren, importieren und abgleichen (siehe [Sheet-Export und Import](#sheet-export-und-import) sowie [Abgleich mit einem eingefrorenen Export](#abgleich-mit-einem-eingefrorenen-export)).
+2. Sicherungsschlüssel einmalig mit `backup-key --create` anlegen, im Passwortmanager sichern und `JOURNAL_BACKUP_KEY_FILE` setzen.
+3. In `~/.config/depot-backend.env` `JOURNAL_DB_FILE` und `JOURNAL_COMPARE_ENABLED=1` setzen (`PORTFOLIO_SOURCE` bleibt `google_sheets`).
+4. Fortschritt prüfen:
+
+   ```bash
+   python -m portfolio_dashboard.journal_db compare-status
+   ```
+
+   Erforderlich sind **28 saubere Tage in Folge**, ein höchstens 2 Tage alter letzter Vergleich, eine erfolgreich hochgeladene Sicherung der letzten 24 Stunden und keine ausstehenden Uploads.
+
+### Umschalten
+
+1. Vorbedingungen schreibgeschützt prüfen (Exitcode 0 bedeutet bereit):
+
+   ```bash
+   python -m portfolio_dashboard.journal_db switch-check
+   ```
+
+   Jede Bedingung liefert Ja/Nein und bei Ablehnung einen eigenen Code (`journal_already_active`, `compare_days_insufficient`, `compare_too_old`, `backup_too_old`, `backup_pending`, `backup_location`).
+2. Bei Bedarf unmittelbar vorher eine frische Sicherung anstoßen und ausstehende Uploads nachsenden:
+
+   ```bash
+   python -m portfolio_dashboard.journal_db backup
+   python -m portfolio_dashboard.journal_db backup --pending
+   ```
+
+3. Aktiv-Markierung nach bestandener Prüfung setzen:
+
+   ```bash
+   python -m portfolio_dashboard.journal_db activate
+   ```
+
+   Ab diesem Moment lehnen Import (`--apply`), nächtlicher Vergleich und Sheet-Schreiber ab. Der Befehl speichert gleichzeitig den Ausgangsstand der Tabellen `buchung`, `kurs_manuell` und `watchlist` in `journal_wechsel`.
+4. In `~/.config/depot-backend.env` und `~/.config/depot-mcp.env` `PORTFOLIO_SOURCE=journal_db` setzen und `JOURNAL_COMPARE_ENABLED` entfernen oder leeren. Für die [schreibgeschützte Kopie](#schreibgeschützte-kopie-im-sheet) in beiden Dateien `JOURNAL_SHEET_COPY_ENABLED=1` sowie die Schreibzugangsdaten setzen; für Buchungen über MCP in `~/.config/depot-mcp.env` `JOURNAL_WRITES_ENABLED=1`.
+5. Beide Dienste neu starten.
+
+### Kontrolle nach der Umstellung
+
+- Status der Dienste und des MCP-Werkzeugs `get_status` prüfen: die Quelle ist `journal_db`, das Depot stimmt mit dem letzten Sheet-Stand überein.
+- Den nächsten Nachtlauf abwarten und prüfen, dass Depot, Watchlist, Rendite, Risiko und Hebeldaten ohne Google-Lesesitzung durchlaufen.
+- Bei aktiviertem `JOURNAL_SHEET_COPY_ENABLED=1` prüfen, dass die drei Reiter `Kopie Transaktionen`, `Kopie Instrumente` und `Kopie Watchlist` den aktuellen Zeitstempel in Zelle `A1` tragen.
+- Sicherstellen, dass `backup --pending` keine ausstehenden Uploads meldet und die erste Sicherung nach einer Buchung in R2 unter `backup/journal/` liegt.
+
+### Rückweg
+
+1. Alle Änderungen seit der Umstellung (Buchungen, Korrekturen, Entfernungen, Watchlist-Änderungen und manuelle Kurse) in eine neue private JSON-Datei (0600) in der Spaltenreihenfolge der Sheet-Tabellen exportieren:
+
+   ```bash
+   python -m portfolio_dashboard.journal_db changes-since-switch "$AENDERUNGEN_DATEI"
+   ```
+
+   Zahlenwerte stehen mit deutschem Dezimalkomma und Daten im ISO-Format, damit sie sich direkt in das Sheet übertragen lassen. Die Datenbank merkt sich den exportierten Stand.
+2. Aktiv-Markierung entfernen:
+
+   ```bash
+   python -m portfolio_dashboard.journal_db deactivate
+   ```
+
+   Ohne Export (`changes_export_missing`) oder nach weiteren Änderungen seit dem letzten Export (`changes_export_stale`) lehnt `deactivate` ab und nennt den nötigen Befehl. Alle Buchungen und Fassungen bleiben in der Datenbank erhalten.
+3. In `~/.config/depot-backend.env` und `~/.config/depot-mcp.env` wieder `PORTFOLIO_SOURCE=google_sheets` setzen (und bei Bedarf `JOURNAL_SHEET_COPY_ENABLED` abschalten).
+4. Die exportierten Zeilen aus `$AENDERUNGEN_DATEI` manuell in die Sheet-Tabellen `Transaktionen`, `Kurse_manuell` und die Watchlist übertragen; Einträge aus `removed_bookings` und `removed_watchlist` dort entfernen.
+5. Dienste neu starten und mit einem Export sowie `reconcile` (oder dem nächsten nächtlichen Vergleich) prüfen, dass 0 Abweichungen vorliegen.
+
+### Andere Nutzer des Sheets
+
+- **Streamlit-Produktionsmodus:** Liest unverändert direkt aus dem Google Sheet. Bei aktivem `journal_db` sieht die Streamlit-Ansicht Änderungen erst nach einem Rückweg oder in den schreibgeschützten Kopie-Reitern.
+- **Sheet-Schreiber (`journal_writer.py`, `watchlist_writer.py`, `watchlist-sync`):** Prüfen bei gesetztem `JOURNAL_DB_FILE` die Aktiv-Markierung unter der Schreibsperre und verweigern jeden Schreibzugriff auf das Sheet, solange `journal_aktiv` gesetzt ist.
+- **Watchlist-Synchronisation:** Mit `PORTFOLIO_SOURCE=journal_db` schreibt `watchlist-sync` in die Journaldatenbank statt ins Sheet ([Watchlist-Synchronisation](WATCHLIST_SYNC.md)).
+- **Manuelle Sheet-Bearbeitung und Formeln:** Die bestehenden Reiter, Formeln und Formatierungen werden durch die Umstellung weder verändert noch gelöscht. Manuelle Änderungen im Sheet fließen bei `journal_db` nicht mehr in das Depot zurück; die drei `Kopie …`-Reiter sind reine Lesekopien.
+- **CLI-Export:** `python -m portfolio_dashboard.journal_db export` liest unabhängig von `PORTFOLIO_SOURCE` weiterhin das Sheet (etwa für den Vergleich beim Rückweg).
+
 ## Sicherung, Fehlerfall und Rückweg
 
 Migrationen gehen nur vorwärts. Vor dem ersten Öffnen mit einem neuen Code-Stand alle Datenbankverbindungen schließen. Die Datei kopieren, wenn keine Datei mit Endung `-journal`, `-wal` oder `-shm` mehr daneben liegt:
@@ -262,6 +363,7 @@ cp -p "$JOURNAL_DB_FILE" '<private Kopie>'
 - **Rückweg von Schema 5:** Bei einem Fehler in Migration `0005` bleiben Schema 4 und seine Daten nutzbar. Nach einem erfolgreichen Upgrade braucht der Schema-4-Code die private Kopie von vor dem Upgrade. Änderungen seit der Kopie bleiben in der beiseitegelegten Datei erhalten.
 - **Rückweg von Schema 6:** Schlägt die Migration fehl, bleibt Schema 5 nutzbar. Nach erfolgreicher Migration braucht der Schema-5-Code die private Kopie von vor dem Upgrade. Sobald Buchungen in Schema 6 hinzugekommen sind, muss die neuere Datei für den Abgleich erhalten bleiben. Die Kopie allein enthält diese Buchungen nicht.
 - **Rückweg von Schema 8 (Vergleichstabelle):** Schlägt Migration `0008` fehl, bleibt Schema 7 nutzbar. Die Tabelle `journal_vergleich` speichert ausschließlich Tageszähler und Fehlercodes (keine Namen, ISINs, Beträge, Pfade oder Sheet-IDs). Nach dem Upgrade muss bei gesetztem `JOURNAL_DB_FILE` die Datenbank vor dem nächsten Sheet-Schreibvorgang auf dem aktuellen Schema stehen, weil Sheet-Schreiber sonst zum Schutz der Aktiv-Markierung ablehnen. Für einen Rückweg auf Schema-7-Code die private Kopie von vor dem Upgrade verwenden; nach dem Rücklegen fehlen spätere Änderungen und Vergleichstage in der Kopie.
+- **Rückweg von Schema 9 (Wechselstand):** Schlägt Migration `0009` fehl, bleibt Schema 8 nutzbar. Das Upgrade ist additiv und verändert keine vorhandenen Zeilen. Vor dem nächsten Sheet-Schreibvorgang muss die Datenbank bei gesetztem `JOURNAL_DB_FILE` auf Schema 9 aktualisiert sein. Für einen Rückweg auf Schema-8-Code die private Kopie von vor dem Upgrade zurücklegen; spätere Änderungen seit der Kopie bleiben in der beiseitegelegten Datei erhalten.
 - **Datei ist neuer als der Code** (nach einem Zurücksetzen des Codes): Sie wird abgelehnt und nicht verändert. Den neueren Code wieder einspielen oder die Kopie zurücklegen; spätere Änderungen fehlen in der Kopie.
 - **Kopie zurücklegen:** Schreiber anhalten, die Datei samt vorhandenen SQLite-Begleitdateien (`-journal`, `-wal`, `-shm`) gemeinsam wegschieben, dann die Kopie mit `cp -p` an den alten Platz legen. Alte Begleitdateien neben der Kopie können diese beschädigen.
 - **Nach einem Absturz** liegt eventuell eine `-journal`-Datei neben der Datenbank. Nicht löschen: Das nächste Öffnen räumt sie auf.
