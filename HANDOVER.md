@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 695
-current_pr: null
+current_pr: 708
 integration_branch: agents/journal-source
 issues: [490, 491, 492, 493, 494, 693, 694, 495, 695, 696]
 ---
@@ -19,11 +19,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- Nothing.
+- **#695** (read-only copy of the journal in the Sheet): PR #708 open against `agents/journal-source`, awaiting review and full CI run.
 
 ## Next step
 
-- Implement **#695** (read-only copy of the journal in the Sheet) as `WORKER` on a branch from `agents/journal-source`.
+- Review PR #708 for **#695** as `REVIEWER`.
 
 ## Open questions / decisions taken
 
