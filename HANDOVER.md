@@ -1,21 +1,24 @@
 ---
-next_role: REVIEWER
-current_issue: 508
-current_pr: 722
+next_role: WORKER
+current_issue: 509
+current_pr: null
 integration_branch: agents/private-hosting
 issues: [680, 677, 505, 506, 503, 504, 507, 501, 508, 509, 502]
 ---
 
 # HANDOVER
 
+## Done
+
+- Issue **#508** is closed. [PR **#722**](https://github.com/FelixSchramm/stock_treemap/pull/722) merged after the container checks and full GitHub suite passed.
+
 ## In progress
 
-- Issue **#508** is implemented in [PR **#722**](https://github.com/FelixSchramm/stock_treemap/pull/722) for `agents/private-hosting`.
-- Both GitHub checks passed. The full suite reported 6772 passed and 1 skipped.
+- Issue **#509** is queued for the worker.
 
 ## Next step
 
-- `REVIEWER`: check PR **#722** against issue **#508** and verify CI.
+- `WORKER`: read issue **#509** and start from `agents/private-hosting`.
 
 ## Open questions
 
