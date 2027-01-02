@@ -1345,9 +1345,12 @@ def create_app(
         return _revalidated(request, manifest, "application/manifest+json")
 
     @app.get("/assets/{version}/{name:path}")
-    def asset(version: str, name: str) -> Response:
-        """Serve one static file under the version the page names, for good."""
-        return assets.response(version, name)
+    def asset(request: Request, version: str, name: str) -> Response:
+        """Serve one versioned static file and allow hosted caching of non-HTML assets."""
+        response = assets.response(version, name)
+        if response.media_type != "text/html":
+            request.state.cache_versioned_asset = True
+        return response
 
     @app.get("/dashboard" if hosted else "/")
     def index(request: Request) -> Response:

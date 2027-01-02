@@ -395,7 +395,12 @@ def test_only_the_verified_owner_reaches_a_private_loader(stack, monkeypatch, st
         headers = _headers(client, csrf) | kwargs.get("headers", {})
         response = client.request(method, path, follow_redirects=False, **{**kwargs, "headers": headers})
         case = f"{method} {path}"
-        assert response.headers["cache-control"].endswith("no-store"), case
+        expected_cache = (
+            "private, max-age=31536000, immutable"
+            if denied is None and path == f"/assets/{version}/js/app.js"
+            else "private, no-store"
+        )
+        assert response.headers["cache-control"] == expected_cache, case
         assert "etag" not in response.headers and "last-modified" not in response.headers, case
         if denied is None:
             loads.pop("snapshot", None)  # How often the manifest is read is the coordinator's business.

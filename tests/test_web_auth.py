@@ -143,7 +143,7 @@ def _private(response, status):
     """Check that auth answers cannot be cached or revalidated."""
     assert response.status_code == status
     assert response.headers["cache-control"] == "private, no-store"
-    assert "etag" not in response.headers
+    assert "etag" not in response.headers and "last-modified" not in response.headers
     return response
 
 
@@ -696,15 +696,19 @@ def test_logout_clears_cookies_and_invalidates_the_local_session(hosted, expired
     handle = client.cookies[_SESSION]
     if expired:
         hosted.clock.return_value += timedelta(hours=9)
-    _private(client.post(_LOGOUT, headers={"Origin": _ORIGIN}), 403)
-    _private(client.post(_LOGOUT, headers={**_headers(csrf), "Origin": "https://other.example.test"}), 403)
+    for headers in ({"Origin": _ORIGIN}, {**_headers(csrf), "Origin": "https://other.example.test"}):
+        denied = _private(client.post(_LOGOUT, headers=headers), 403)
+        assert "clear-site-data" not in denied.headers
     assert client.cookies[_SESSION] == handle
     hosted.sdk.verify_session_cookie.reset_mock()
     logout = _private(client.post(_LOGOUT, headers=_headers(csrf)), 204)
     hosted.sdk.verify_session_cookie.assert_not_called()
+    assert logout.headers["clear-site-data"] == '"cache"'
     assert all("Max-Age=0" in value for value in logout.headers.get_list("set-cookie"))
     assert not client.cookies
-    later = _private(client.get(_STATUS), 200).json()
+    status = _private(client.get(_STATUS), 200)
+    assert status.headers["clear-site-data"] == '"cache"'
+    later = status.json()
     assert later["authenticated"] is False and later["csrf_token"] != csrf
 
     replay = hosted.client(application)
@@ -719,11 +723,16 @@ def test_revoked_provider_cookie_never_authorizes(hosted):
     application = hosted.app()
     client = hosted.client(application)
     _sign_in(client, _OWNER)
+    assert "clear-site-data" not in _private(client.get(_STATUS), 200).headers
     handle = client.cookies[_SESSION]
     verify = hosted.sdk.verify_session_cookie.side_effect
     hosted.sdk.verify_session_cookie.side_effect = ValueError("synthetic provider revocation")
-    _private(client.get("/owner"), 401)
+    denied = _private(client.get("/owner"), 401)
+    assert denied.headers["clear-site-data"] == '"cache"'
+    redirect = _private(client.get("/dashboard", follow_redirects=False), 303)
+    assert redirect.headers["clear-site-data"] == '"cache"'
     anonymous = _private(client.get(_STATUS), 200)
+    assert anonymous.headers["clear-site-data"] == '"cache"'
     assert anonymous.json()["authenticated"] is False
     hosted.sdk.verify_session_cookie.side_effect = verify
     replay = hosted.client(application)
