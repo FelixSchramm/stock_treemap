@@ -1,0 +1,113 @@
+name: Container CI
+
+on:
+  pull_request:
+    branches: [main, "agents/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: containers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  containers:
+    name: Hosted and Streamlit containers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build both targets and verify the default command
+        run: |
+          docker build --target web -t depot-web:ci .
+          docker build -t depot-streamlit:ci .
+          test "$(docker image inspect --format '{{json .Config.Cmd}}' depot-streamlit:ci)" = '["streamlit","run","app.py"]'
+      - name: Inspect the web image file list
+        run: |
+          docker run --rm --network none --user 0 --entrypoint find depot-web:ci / -xdev > "$RUNNER_TEMP/web-files"
+          awk '
+            { path = tolower($0) }
+            path ~ /\/(\.git|\.env(\.[^/]*)?|secrets)(\/|$)/ { bad["environment, secrets or Git path"] = 1 }
+            path ~ /\/(test|tests)(\/|$)|\/test_[^/]*\.pyc?$/ && path != "/usr/bin/test" { bad["test path"] = 1 }
+            path ~ /\/(secrets\.toml|[^/]*(credentials|service[-_]account)[^/]*\.json)$/ ||
+              path ~ /\.(key|p12|pfx)$/ { bad["credential or key path"] = 1 }
+            # Keep system and SDK trust roots, which contain public certificates.
+            path ~ /\.pem$/ && path != "/usr/lib/ssl/cert.pem" && path !~ /^\/etc\/ssl\/certs\/[^/]+\.pem$/ &&
+              path !~ /\/site-packages\/((botocore|certifi|pip\/_vendor\/certifi)\/cacert|grpc\/_cython\/_credentials\/roots)\.pem$/ {
+                bad["PEM path"] = 1
+              }
+            path ~ /\.(db|sqlite3?)(-[^/]+|\.(gz|zip|xz|zst))?$/ &&
+              path !~ /\/site-packages\/portfolio_dashboard\/demo_snapshot\/(core-[0-9a-f]+|analysis\/[a-z0-9_.-]+)\.sqlite\.gz$/ {
+                bad["database path"] = 1
+              }
+            path ~ /\/site-packages\/portfolio_dashboard\// &&
+              path ~ /\/(snapshots?(\/|$)|manifest\.json$)/ &&
+              path !~ /\/demo_snapshot\/manifest\.json$/ { bad["snapshot path"] = 1 }
+            END {
+              for (reason in bad) {
+                print "Unexpected " reason " in the web image file list." > "/dev/stderr"
+                failed = 1
+              }
+              exit failed
+            }
+          ' "$RUNNER_TEMP/web-files"
+      - name: Missing configuration fails closed
+        run: |
+          status=0
+          docker run --rm --network none depot-web:ci > "$RUNNER_TEMP/web-start" 2>&1 || status=$?
+          test "$status" -eq 1
+          grep -Fxq 'Hosted-Konfiguration erfordert APP_AUTH_MODE=hosted.' "$RUNNER_TEMP/web-start"
+      - name: Probe the web container with a read-only filesystem
+        run: |
+          trap 'docker rm -f depot-web-ci >/dev/null' EXIT
+          docker run -d --name depot-web-ci --network none --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777 \
+            -e PORT=18085 -e HOST_IDENTITY_DIR=/tmp/identity \
+            -e APP_AUTH_MODE=hosted -e APP_AUTH_PRODUCT_KEY=ci-depot \
+            -e APP_AUTH_PROVIDER_PROJECT=synthetic-project -e APP_AUTH_ORIGIN=https://depot.example.test \
+            -e APP_AUTH_DISPLAY_NAME="Depot CI" -e APP_AUTH_LOGO=icon.svg -e APP_AUTH_THEME=dark \
+            -e APP_AUTH_TLS_PROXY=1 -e HOST_OWNER_SUBJECT=synthetic-owner \
+            -e PORTFOLIO_SNAPSHOT_DIR=/unavailable-snapshot depot-web:ci
+          docker exec -i depot-web-ci python - <<'PY'
+          import os
+          import tempfile
+          import time
+          from urllib.error import HTTPError, URLError
+          from urllib.request import Request, urlopen
+
+          from firebase_admin import auth
+
+          assert os.getuid() == 10001
+          assert os.statvfs("/app").f_flag & os.ST_RDONLY
+          with tempfile.TemporaryFile(dir="/tmp") as scratch:
+              scratch.write(b"synthetic")
+          base = "http://127.0.0.1:18085"
+          deadline = time.monotonic() + 30
+          while True:
+              try:
+                  with urlopen(base + "/health", timeout=1) as response:
+                      assert response.status == 200 and response.read() == b"ok"
+                  break
+              except URLError:
+                  if time.monotonic() >= deadline:
+                      raise
+                  time.sleep(0.25)
+          # Match the configured TLS proxy so the request reaches the session guard.
+          depot = Request(base + "/api/depot", headers={
+              "Host": "depot.example.test", "X-Forwarded-Proto": "https",
+          })
+          try:
+              urlopen(depot, timeout=3).close()
+          except HTTPError as exc:
+              assert exc.code == 401
+          else:
+              raise AssertionError("Anonymous depot request was accepted")
+          with urlopen(base + "/", timeout=3) as response:
+              assert response.status == 200
+              page = response.read()
+              assert b'id="auth-form"' in page and b'data-owner-only="true"' in page
+          PY
