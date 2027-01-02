@@ -1286,8 +1286,10 @@ def test_tls_proxy_client_key_normalizes_ipv6_and_invalid_entries():
     assert app_auth._client_key(make_request([])) == "unknown"
     assert app_auth._client_key(make_request(["not-an-ip"])) == "unknown"
     assert app_auth._client_key(make_request(["203.0.113.1, "])) == "unknown"
-    assert app_auth._client_key(make_request(["2001:0db8::1"])) == "2001:db8::1"
-    assert app_auth._client_key(make_request(["2001:db8::1"])) == "2001:db8::1"
+    # One client can use every address of its /64, so they all count as one.
+    for address in ("2001:0db8::1", "2001:db8::1", "2001:db8::ffff:0:0:9"):
+        assert app_auth._client_key(make_request([address])) == "2001:db8::/64"
+    assert app_auth._client_key(make_request(["2001:db8:0:1::1"])) == "2001:db8:0:1::/64"
     assert app_auth._client_key(make_request(["::ffff:203.0.113.5"])) == "203.0.113.5"
 
 
@@ -1347,17 +1349,18 @@ def test_tls_proxy_signed_bootstrap_rejects_tamper_expiry_replay_and_parallel(ho
         403,
     )
 
-    # Parallel exchanges of the same signed bootstrap commit only one session.
+    # Parallel exchanges of one signed bootstrap commit one session; a hanging one does not block the retry.
     fresh, fresh_csrf = _proxy_bootstrap(client)
     entered, release = Event(), Event()
     mint = hosted.sdk.create_session_cookie.side_effect
     calls = []
 
     def pause_first(token, **kwargs):
-        """Hold the first exchange inside session creation while a duplicate arrives."""
+        """Hold only the first exchange inside session creation, like a hanging provider call."""
         calls.append(token)
-        entered.set()
-        assert release.wait(timeout=5)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(timeout=5)
         return mint(token, **kwargs)
 
     def submit():
@@ -1380,8 +1383,8 @@ def test_tls_proxy_signed_bootstrap_rejects_tamper_expiry_replay_and_parallel(ho
             first_status = first.result(timeout=5)
     finally:
         hosted.sdk.create_session_cookie.side_effect = mint
-    assert (first_status, second_status) == (200, 403)
-    assert len(calls) == 1
+    assert (first_status, second_status) == (403, 200)
+    assert len(_session_pool(application)) == 1
 
     # Expired signed bootstrap is rejected before provider calls.
     expiring, exp_csrf = _proxy_bootstrap(client)

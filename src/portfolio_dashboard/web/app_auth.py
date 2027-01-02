@@ -11,7 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from hmac import compare_digest, digest
-from ipaddress import IPv6Address, ip_address
+from ipaddress import IPv6Address, ip_address, ip_network
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from starlette._utils import get_route_path
@@ -111,7 +111,10 @@ def _client_key(request: Request) -> str:
         address = ip_address(entries[-1])
     except ValueError:
         return "unknown"
-    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+    if isinstance(address, IPv6Address):
+        if address.ipv4_mapped is None:
+            # One IPv6 client usually holds a whole /64 and could use up the total limit alone.
+            return str(ip_network((address, 64), strict=False))
         address = address.ipv4_mapped
     return address.compressed
 
@@ -219,7 +222,6 @@ class _AuthRuntime:
             self._bootstrap_cookie: OrderedDict(),
         }
         self._consumed_bootstraps: OrderedDict[str, int] = OrderedDict()
-        self._in_flight_bootstraps: set[str] = set()
         self._sign_in_clients: dict[str, deque[datetime]] = {}
         self._sign_in_total: deque[datetime] = deque()
 
@@ -475,43 +477,32 @@ class _AuthRuntime:
 
     def _exchange(self, name: str, handle: str, token: str) -> Response:
         """Commit a verified exchange once and rotate both the cookie and its CSRF proof."""
-        signed_bootstrap = self._tls_proxy and name == self._bootstrap_cookie
-        if signed_bootstrap:
-            with self._lock:
-                if not self._valid_bootstrap(handle) or handle in self._in_flight_bootstraps:
-                    raise HTTPException(403, _FORBIDDEN)
-                self._in_flight_bootstraps.add(handle)
-        try:
-            provider_cookie = self._auth.sessions.create_session(token)
-            identity = self._principal(provider_cookie) if provider_cookie else None
-            if identity is None:
-                raise HTTPException(401, _UNAUTHENTICATED)
-            owner = self._auth.owner_subject is not None and identity.subject == self._auth.owner_subject
-            new_handle = secrets.token_urlsafe(32)
-            with self._lock:
-                # Recheck after the provider call so a concurrent exchange or logout wins only once.
-                if not self._is_active(name, handle):
-                    raise HTTPException(403, _FORBIDDEN)
-                if self._auth.owner_only and not owner:
-                    raise HTTPException(403, _OWNER_ONLY)
-                try:
-                    account_id = self._auth.accounts.get_or_create(identity)
-                except IdentityStoreError:
-                    raise HTTPException(503, _UNAVAILABLE) from None
-                except ValueError:
-                    raise HTTPException(401, _UNAUTHENTICATED) from None
-                state = self._account_state(account_id, owner=owner)
-                if state is AccountState.BLOCKED:
-                    raise HTTPException(423, _BLOCKED)
-                user = VerifiedUser(account_id, identity, owner, state)
-                self._remember_session(
-                    new_handle, _BrowserSession(self._clock() + _SESSION_TTL, provider_cookie, user), handle,
-                )
-                self._consume(name, handle)
-        finally:
-            if signed_bootstrap:
-                with self._lock:
-                    self._in_flight_bootstraps.discard(handle)
+        provider_cookie = self._auth.sessions.create_session(token)
+        identity = self._principal(provider_cookie) if provider_cookie else None
+        if identity is None:
+            raise HTTPException(401, _UNAUTHENTICATED)
+        owner = self._auth.owner_subject is not None and identity.subject == self._auth.owner_subject
+        new_handle = secrets.token_urlsafe(32)
+        with self._lock:
+            # Recheck after the provider call so a concurrent exchange or logout wins only once.
+            if not self._is_active(name, handle):
+                raise HTTPException(403, _FORBIDDEN)
+            if self._auth.owner_only and not owner:
+                raise HTTPException(403, _OWNER_ONLY)
+            try:
+                account_id = self._auth.accounts.get_or_create(identity)
+            except IdentityStoreError:
+                raise HTTPException(503, _UNAVAILABLE) from None
+            except ValueError:
+                raise HTTPException(401, _UNAUTHENTICATED) from None
+            state = self._account_state(account_id, owner=owner)
+            if state is AccountState.BLOCKED:
+                raise HTTPException(423, _BLOCKED)
+            user = VerifiedUser(account_id, identity, owner, state)
+            self._remember_session(
+                new_handle, _BrowserSession(self._clock() + _SESSION_TTL, provider_cookie, user), handle,
+            )
+            self._consume(name, handle)
 
         response = self._state(self._session_cookie, new_handle, user)
         response.set_cookie(
