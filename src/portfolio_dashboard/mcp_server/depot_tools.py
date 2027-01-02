@@ -173,7 +173,11 @@ def _valuation_reason(group: ValuationGroup) -> str:
     reasons: list[str] = []
     for member in active:
         if member.amount_eur is None:
-            label = _VALUATION_STATUS_LABELS.get(member.status, "Bewertung fehlt")
+            label = (
+                "Wechselkurs fehlt"
+                if any(warning.code == "missing_fx_rate" for warning in member.warnings)
+                else _VALUATION_STATUS_LABELS.get(member.status, "Bewertung fehlt")
+            )
             if label not in reasons:
                 reasons.append(label)
     return "; ".join(reasons) if reasons else "Bewertung fehlt"

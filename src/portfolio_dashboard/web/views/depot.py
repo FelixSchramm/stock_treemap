@@ -59,6 +59,7 @@ from portfolio_dashboard.treemap import (
     format_rsi,
     format_sma200,
     group_categories,
+    group_price_note,
     import_warning_note,
     personal_performances,
     sort_table_rows,
@@ -294,9 +295,11 @@ def _position(
     categories = group_categories(group)
     scale, _ = color_scale((performance.percent,))
     sheet_rows = {member.position.source_row for member in group.members}
+    price_note = group_price_note(group)
     return {
         "id": row.source_row,
         "name": row.name,
+        **({"price_note": price_note} if price_note else {}),
         "ticker": row.ticker,
         "kind": row.instrument_type,
         "categories": list(categories) or [NO_CATEGORY_LABEL],

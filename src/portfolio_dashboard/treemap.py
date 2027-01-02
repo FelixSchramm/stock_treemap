@@ -19,6 +19,7 @@ from portfolio_dashboard.models import (
     PositionActivity,
     ValuationSource,
 )
+from portfolio_dashboard.price_gaps import JOURNAL_PRICE_NOTE
 from portfolio_dashboard.returns import (
     PersonalReturnStatus,
     PortfolioReturns,
@@ -803,6 +804,17 @@ def _is_active_group(group: ValuationGroup) -> bool:
     return bool(_active_members(group))
 
 
+def group_price_note(group: ValuationGroup) -> str:
+    """Return the date and source notes of the substitutes that contributed to the group."""
+    return "; ".join(dict.fromkeys(
+        warning.message
+        for member in group.members
+        if member.amount_eur is not None and member.position.valuation is not None
+        for warning in member.position.valuation.warnings
+        if warning.code == JOURNAL_PRICE_NOTE
+    ))
+
+
 def _as_of(group: ValuationGroup) -> str:
     """Determine the oldest proven quote timestamp for a valued group.
 
@@ -811,6 +823,8 @@ def _as_of(group: ValuationGroup) -> str:
     """
     if group.amount_eur is None:
         return NOT_AVAILABLE
+    if note := group_price_note(group):
+        return note
     stamps = []
     for member in group.members:
         quote = member.position.valuation
@@ -950,6 +964,8 @@ def group_status_label(
         notes.append("Gecachter Kurs")
     if has_stale:
         notes.append("Veralteter Kurs")
+    if note := group_price_note(group):
+        notes.append(note)
 
     if performance.percent is None:
         if is_personal_view and group_return is not None:
@@ -966,7 +982,7 @@ def group_status_label(
                 notes.append("Rendite seit Kauf n. v.")
         elif is_personal_view:
             notes.append("Einstand fehlt")
-        elif period_reason in {"unverified_instrument", "quote_unavailable"}:
+        elif period_reason in {"unverified_instrument", "quote_unavailable", "journal_price_fallback"}:
             pass  # The specific mapping/quote cause is already shown above.
         elif period_reason == "sheet_fallback" and (has_sheet_unknown or has_sheet_timed):
             notes.append("Keine Kurshistorie bei Sheet-Bewertung")

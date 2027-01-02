@@ -21,7 +21,12 @@ from portfolio_dashboard.instruments import (
     resolve_listing,
 )
 from portfolio_dashboard.market_data import PriceObservation
-from portfolio_dashboard.models import Instrument, PositionActivity, QuoteUnit
+from portfolio_dashboard.models import (
+    Instrument,
+    PositionActivity,
+    QuoteUnit,
+    ValuationSource,
+)
 from portfolio_dashboard.price_periods import price_change_percent
 from portfolio_dashboard.refresh import DashboardBundle
 from portfolio_dashboard.valuations import value_portfolio
@@ -236,10 +241,6 @@ def _depot_view(
             valuation.unit if valuation is not None else None, observed,
             observed.date() if observed is not None else None, percent, reason,
         )
-        display[row] = _display(listing, prices, fallback, failed)
-        if live is not None and reason == "exchange_timezone_mismatch":
-            # The daily Depot check also applies to quotes cached by an older live run.
-            display[row].update(today=None, today_reason=reason, reference_date=None)
         use_live = False
         if live is not None:
             unit = live.observation.valuation.unit
@@ -253,6 +254,15 @@ def _depot_view(
                     and (rate.base_currency, rate.quote_currency) == (currency, "EUR")
                 )
             )
+        if not use_live and valuation is not None and valuation.provenance.source in (
+            ValuationSource.JOURNAL_MANUAL, ValuationSource.STORED_CLOSE,
+        ):
+            display[row] = _display(listing, {}, fallback, failed)
+        else:
+            display[row] = _display(listing, prices, fallback, failed)
+        if live is not None and reason == "exchange_timezone_mismatch":
+            # The daily Depot check also applies to quotes cached by an older live run.
+            display[row].update(today=None, today_reason=reason, reference_date=None)
         if use_live:
             positions.append(replace(position, valuation=live.observation.valuation))
             revalued = True

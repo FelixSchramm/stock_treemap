@@ -184,7 +184,7 @@ def _load_bundles(
     """Refresh the configured sources without creating a Google session for ``journal_db``.
 
     :param config: Application runtime configuration.
-    :param stored_closes: Stored completed closes used to fill dropped provider bars.
+    :param stored_closes: Completed closes for history gaps and journal database valuation.
     :param day: Run date in Europe/Berlin used for exchange calendars.
     :param source: Pinned database source of this run; ``None`` reads the Sheet.
     :return: Depot bundle, optional Watchlist bundle, listings, histories and journal.
@@ -205,7 +205,7 @@ def _load_bundles(
     )
     with session_ctx as session:
         coordinator = build_local_coordinator(
-            config, session=session, provider_wrapper=wrapper, source=source
+            config, session=session, provider_wrapper=wrapper, source=source, stored_closes=stored_closes,
         )
         depot = coordinator.load(refresh=True)
         if not depot.available or depot.using_cached_stand:
