@@ -3931,19 +3931,23 @@ def test_owner_only_hides_the_account_link_in_the_account_view():
     assert result is True
 
 
-def test_a_blocked_account_is_told_so_and_keeps_no_provider_session():
-    """#601 AC3: the refused exchange names the block and shows no server text."""
+@pytest.mark.parametrize(("status", "reason"), [
+    (423, "Dieses Konto ist gesperrt."),
+    (429, "Zu viele Versuche. Warte ein paar Minuten und versuche es erneut."),
+])
+def test_a_refused_exchange_names_the_reason_and_keeps_no_provider_session(status, reason):
+    """#601 AC3, #506 AC5: the refused exchange names block or limit and shows no server text."""
     result = _account_views(
-        """
+        f"const refusal = {status};" + """
         const answer = globalThis.fetch;
         globalThis.fetch = async (path, options) => (options.method === "POST"
-          ? Response.json({ detail: "synthetic-sensitive-error" }, { status: 423 }) : answer(path, options));
+          ? Response.json({ detail: "synthetic-sensitive-error" }, { status: refusal }) : answer(path, options));
         fill({ email: "member@example.test", password: "synthetic-password" });
         await send("form");
         print(JSON.stringify({ message: text("message"), calls: names(), leaks: leaks() }));
         """
     )
-    assert result["message"] == "Dieses Konto ist gesperrt."
+    assert result["message"] == reason
     assert result["calls"] == ["password", "clear"] and result["leaks"] == []
 
 
