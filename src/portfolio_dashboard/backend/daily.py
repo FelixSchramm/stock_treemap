@@ -21,6 +21,13 @@ from portfolio_dashboard.analysis_report_store import ReportStoreError
 from portfolio_dashboard.config import AppConfig, SourceKind
 from portfolio_dashboard.exploration.selection import DEFAULT_COMPANIES
 from portfolio_dashboard.instruments import VerifiedListing
+from portfolio_dashboard.journal_db.compare import (
+    CompareOutcome,
+    is_compare_enabled,
+    run_nightly_compare,
+    sanitize_codes,
+)
+from portfolio_dashboard.journal_db.database import configured_journal_path
 from portfolio_dashboard.journal_source import (
     JournalSource,
     build_journal_source,
@@ -426,6 +433,46 @@ def _hide_yfinance_deprecations() -> None:
     warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"yfinance\.")
 
 
+def _run_journal_compare(
+    db: sqlite3.Connection,
+    settings: BackendSettings | None,
+    day: date,
+    clock: Callable[[], datetime],
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> CompareOutcome | None:
+    """Run the opt-in nightly Sheet-vs-DB comparison without affecting the depot run."""
+    env = os.environ if environ is None else environ
+    if not is_compare_enabled(env):
+        return None
+    if settings is None or settings.app_config.source.kind is not SourceKind.GOOGLE_SHEETS:
+        return None
+    journal_path = configured_journal_path(env)
+    if journal_path is None:
+        return None
+    try:
+        outcome = run_nightly_compare(
+            journal_path,
+            settings.app_config.source,
+            local_source.DEPOT_VENUES,
+            day=day,
+            clock=clock,
+            session_factory=build_readonly_session,
+        )
+    except Exception:
+        _LOG.warning("Journalvergleich fehlgeschlagen code=compare_failed")
+        return None
+    if outcome.status == "skipped":
+        _LOG.warning("Journalvergleich übersprungen code=%s", outcome.code)
+        return outcome
+    if outcome.status == "abweichung":
+        clean_codes = sanitize_codes(outcome.codes)
+        summary = ",".join(f"{code}={count}" for code, count in clean_codes.items())
+        _LOG.warning("Journalvergleich Abweichung anzahl=%d codes=%s", outcome.differences, summary)
+        alerts.notify_journal_compare_diff(db, outcome.differences, clean_codes, day, env=env)
+    return outcome
+
+
 def run_steps(
     db: sqlite3.Connection, db_path: Path, run: store.Run, steps: tuple[str, ...], *,
     settings_loader: Callable[[], BackendSettings], clock: Callable[[], datetime],
@@ -546,6 +593,8 @@ def run_steps(
             # A successful step run publishes nothing and so must not clear the notice of a failed run.
             write_run_status(result)
         record_run(result)
+        if run.kind == "daily" and publish is not None:
+            _run_journal_compare(db, settings, day, clock)
         return result
     except Exception as exc:
         if isinstance(exc, (_DailyError, SheetsCredentialError)):

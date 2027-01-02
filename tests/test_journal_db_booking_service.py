@@ -416,7 +416,8 @@ def test_upgrade_from_schema_five_preserves_rows_and_constrains_marker(tmp_path,
             before = db.execute("SELECT * FROM buchung").fetchall()
 
     with closing(open_journal(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (7,)
+        expected_version = len(list(database._MIGRATIONS_DIR.glob("*.sql")))
+        assert db.execute("PRAGMA user_version").fetchone() == (expected_version,)
         assert db.execute("SELECT * FROM buchung").fetchall() == before
         assert active_journal_since(db) is None
         for key, stamp in [(2, ACTIVE_SINCE), (1, "bad"), (1, None), (1, "2026-02-31T00:00:00Z")]:

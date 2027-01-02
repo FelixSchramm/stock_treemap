@@ -1,6 +1,7 @@
 """Telegram alerting and daily stale-data checks for the unattended Pi backend."""
 
 import os
+import re
 import sqlite3
 from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime, time, timedelta
@@ -17,6 +18,8 @@ Sender = Callable[[str, str, str], bool]
 ALERT_RUN_FAILED = "run_failed"
 ALERT_UPDATE_FAILED = "update_failed"
 ALERT_STALE_DATA = "stale_data"
+ALERT_JOURNAL_COMPARE = "journal_compare_diff"
+_SAFE_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 STALE_DATA_MESSAGE = (
     "Depot-Daten veraltet: Seit dem letzten Handelstag (23:15 Uhr) "
@@ -44,6 +47,25 @@ def run_failed_message(run_kind: str) -> str:
     """
     label = _RUN_LABELS.get(run_kind, "Lauf")
     return f"Depot-Backend: {label} fehlgeschlagen. Bitte Protokoll auf dem Pi prüfen."
+
+
+def journal_compare_diff_message(differences: int, codes: Mapping[str, int]) -> str:
+    """Build a German alert for comparison differences using only counts and codes.
+
+    :param differences: Total number of differences recorded for the day.
+    :param codes: Difference counts keyed by fixed comparison codes.
+    :return: Sanitized German Telegram message without holdings, ISINs, amounts or paths.
+    """
+    clean: dict[str, int] = {}
+    for code, count in codes.items():
+        if count > 0:
+            key = code if _SAFE_CODE.match(code) else "unknown"
+            clean[key] = clean.get(key, 0) + int(count)
+    summary = ", ".join(f"{code}={count}" for code, count in sorted(clean.items()))
+    return (
+        f"Depot-Backend: Journalvergleich meldet {differences} Abweichung(en)"
+        + (f" ({summary})." if summary else ".")
+    )
 
 
 def load_telegram_config(values: Mapping[str, str] | None = None) -> tuple[str, str] | None:
@@ -135,6 +157,38 @@ def notify_run_failed(
     day = when.astimezone(_BERLIN).date()
     try:
         return send_alert(db, ALERT_RUN_FAILED, run_failed_message(run_kind), day, env=env, sender=sender)
+    except sqlite3.Error:
+        return False
+
+
+def notify_journal_compare_diff(
+    db: sqlite3.Connection,
+    differences: int,
+    codes: Mapping[str, int],
+    day: date,
+    *,
+    env: Mapping[str, str] | None = None,
+    sender: Sender | None = None,
+) -> bool:
+    """Send the daily deduplicated alert for journal comparison differences.
+
+    :param db: Open master database connection.
+    :param differences: Total number of differences recorded for the day.
+    :param codes: Difference counts keyed by fixed comparison codes.
+    :param day: Calendar day in Europe/Berlin used for deduplication.
+    :param env: Optional environment mapping for Telegram settings.
+    :param sender: Optional delivery function replacing ``send_telegram``.
+    :return: ``True`` if a new alert was delivered and recorded.
+    """
+    try:
+        return send_alert(
+            db,
+            ALERT_JOURNAL_COMPARE,
+            journal_compare_diff_message(differences, codes),
+            day,
+            env=env,
+            sender=sender,
+        )
     except sqlite3.Error:
         return False
 

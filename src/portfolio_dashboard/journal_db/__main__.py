@@ -20,6 +20,7 @@ from portfolio_dashboard.sheets_session import (
 )
 
 from . import backup
+from .compare import read_compare_status
 from .database import JournalDbError, configured_journal_path, open_current_journal
 from .frozen import (
     FrozenExportError,
@@ -84,6 +85,7 @@ def main(argv: list[str] | None = None) -> int:
     restore_cmd.add_argument("target", type=Path, metavar="ZIEL")
     check_cmd = commands.add_parser("restore-check", help="Wiederherstellung proben und neuere Buchungen zählen.")
     check_cmd.add_argument("file", type=Path, metavar="DATEI")
+    commands.add_parser("compare-status", help="Fortschritt des nächtlichen Journalvergleichs anzeigen.")
     args = parser.parse_args(argv)
     try:
         if args.command == "export":
@@ -110,6 +112,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "restore-check":
             newer = backup.restore_check(args.file, path)
             print(json.dumps({"code": "restore_checked", "newer_bookings": newer}))
+            return 0
+        if args.command == "compare-status":
+            with closing(open_current_journal(path, read_only=True)) as db:
+                status = read_compare_status(db)
+            print(json.dumps(status.as_dict(), ensure_ascii=False))
             return 0
         if args.command == "reconcile":
             target = check_report_target(args.report)

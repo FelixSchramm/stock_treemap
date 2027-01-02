@@ -204,6 +204,24 @@ python -m portfolio_dashboard.journal_db restore-check "$SICHERUNGSDATEI"
 3. Buchungen und Korrekturen seit der letzten hochgeladenen Kopie anhand der Sheet-Historie und der Abrechnungen prüfen und fehlende Änderungen nachtragen. Wenn die alte Datenbank noch lesbar ist, sie samt SQLite-Begleitdateien für den Abgleich aufheben und mit `restore-check` die Zahl der neueren Buchungen feststellen.
 4. Erst danach `JOURNAL_DB_FILE` auf die wiederhergestellte Datei setzen. Hat die Kopie ein älteres Schema als der Code, das Upgrade wie unter [Migrationen](#migrationen) beschrieben zuerst an einer privaten Kopie erproben.
 
+## Nächtlicher Vergleich
+
+Mit `JOURNAL_COMPARE_ENABLED=1` läuft nach der Veröffentlichung des Tageslaufs ein Vergleich zwischen Sheet und Journaldatenbank — nur wenn `PORTFOLIO_SOURCE=google_sheets` gilt, `JOURNAL_DB_FILE` gesetzt ist und keine Aktiv-Markierung (`journal_aktiv`) vorliegt. Standardmäßig ist der Vergleich ausgeschaltet.
+
+1. Die Sheet-Bereiche werden einmal als eingefrorener Export im Speicher gelesen.
+2. Neue und geänderte Zeilen werden importiert (`allow_removals=False`); fehlende Buchungen bleiben stehen und zählen als `missing_booking`. Eine abgelehnte Zeile blockiert alle Importe dieser Nacht und zählt als Abweichung.
+3. Danach vergleicht `reconcile_frozen` sowie ein Abgleich beider Reader (`positions`, `listings`, `watchlist`, `leverage`).
+4. In `journal_vergleich` landen pro Tag nur Ergebnis, Abweichungszahl, Codes und Importzähler. Zwei Läufe am selben Tag zählen einmal; eine Abweichung dieses Tages gewinnt. Tage ohne Vergleich (z. B. Sheet nicht lesbar oder Lauf fehlgeschlagen) zählen weder noch setzen sie den Zähler zurück.
+5. Fehler oder Abweichungen ändern weder Status noch Ergebnis des Depot-Laufs und verzögern die Veröffentlichung nicht. Abweichungen senden eine tägliche Betriebswarnung ausschließlich mit Anzahl und Codes.
+
+Den Fortschritt (Ziel: `28 von 28` saubere Tage in Folge) zeigen:
+
+```bash
+python -m portfolio_dashboard.journal_db compare-status
+```
+
+und bei gesetztem `JOURNAL_COMPARE_ENABLED=1` das MCP-Werkzeug `get_status` im Feld `journal_compare`.
+
 ## Sicherung, Fehlerfall und Rückweg
 
 Migrationen gehen nur vorwärts. Vor dem ersten Öffnen mit einem neuen Code-Stand alle Datenbankverbindungen schließen. Die Datei kopieren, wenn keine Datei mit Endung `-journal`, `-wal` oder `-shm` mehr daneben liegt:
@@ -216,6 +234,7 @@ cp -p "$JOURNAL_DB_FILE" '<private Kopie>'
 - **Kollision in Schema 3:** Mehrfach vergebene Broker-Referenzen in gültigen Fassungen brechen Migration `0004` ab. Mit Schema-3-Code an einer privaten Kopie die kollidierenden Buchungen anhand der Abrechnungen prüfen und berechtigte Korrekturen als neue Fassungen erfassen. Das Upgrade zuerst an dieser Kopie wiederholen.
 - **Rückweg von Schema 5:** Bei einem Fehler in Migration `0005` bleiben Schema 4 und seine Daten nutzbar. Nach einem erfolgreichen Upgrade braucht der Schema-4-Code die private Kopie von vor dem Upgrade. Änderungen seit der Kopie bleiben in der beiseitegelegten Datei erhalten.
 - **Rückweg von Schema 6:** Schlägt die Migration fehl, bleibt Schema 5 nutzbar. Nach erfolgreicher Migration braucht der Schema-5-Code die private Kopie von vor dem Upgrade. Sobald Buchungen in Schema 6 hinzugekommen sind, muss die neuere Datei für den Abgleich erhalten bleiben. Die Kopie allein enthält diese Buchungen nicht.
+- **Rückweg von Schema 8 (Vergleichstabelle):** Schlägt Migration `0008` fehl, bleibt Schema 7 nutzbar. Die Tabelle `journal_vergleich` speichert ausschließlich Tageszähler und Fehlercodes (keine Namen, ISINs, Beträge, Pfade oder Sheet-IDs). Nach dem Upgrade muss bei gesetztem `JOURNAL_DB_FILE` die Datenbank vor dem nächsten Sheet-Schreibvorgang auf dem aktuellen Schema stehen, weil Sheet-Schreiber sonst zum Schutz der Aktiv-Markierung ablehnen. Für einen Rückweg auf Schema-7-Code die private Kopie von vor dem Upgrade verwenden; nach dem Rücklegen fehlen spätere Änderungen und Vergleichstage in der Kopie.
 - **Datei ist neuer als der Code** (nach einem Zurücksetzen des Codes): Sie wird abgelehnt und nicht verändert. Den neueren Code wieder einspielen oder die Kopie zurücklegen; spätere Änderungen fehlen in der Kopie.
 - **Kopie zurücklegen:** Schreiber anhalten, die Datei samt vorhandenen SQLite-Begleitdateien (`-journal`, `-wal`, `-shm`) gemeinsam wegschieben, dann die Kopie mit `cp -p` an den alten Platz legen. Alte Begleitdateien neben der Kopie können diese beschädigen.
 - **Nach einem Absturz** liegt eventuell eine `-journal`-Datei neben der Datenbank. Nicht löschen: Das nächste Öffnen räumt sie auf.
