@@ -6,21 +6,37 @@ app imports this module and must not load the adapter (test_runtime_guard.py).
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from contextlib import closing
+from dataclasses import dataclass, field, replace
 from datetime import datetime
+from decimal import DecimalException
+from itertools import count
+from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from portfolio_dashboard.config import SourceConfig
+from portfolio_dashboard.models import DataWarning, PortfolioSnapshot, SnapshotStatus
 from portfolio_dashboard.watchlist_sheet import WatchlistSnapshot
 
 if TYPE_CHECKING:
+    from portfolio_dashboard.journal_db.bookings import (
+        DerivativeInputs,
+        RecordedPrice,
+        WatchlistEntry,
+    )
+    from portfolio_dashboard.ledger import Transaction
+    from portfolio_dashboard.sheet_tables import InstrumentRecord
     from portfolio_dashboard.sheets_adapter import (
         JournalReadResult,
         JournalSheetsReader,
         LeverageReadResult,
         SheetsSession,
     )
+
+_JOURNAL_UNAVAILABLE = "journal_unavailable"
+_JOURNAL_READ_FAILED = "Die Journaldatenbank konnte nicht gelesen werden."
 
 
 class JournalSource(Protocol):
@@ -75,3 +91,133 @@ class SheetsJournalSource:
         from portfolio_dashboard.sheets_adapter import read_leverage
 
         return read_leverage(self.source, self.session, attempted_at=attempted_at)
+
+
+@dataclass(frozen=True, slots=True)
+class _DatabaseSnapshot:
+    """All journal inputs captured from one read-only SQLite snapshot."""
+
+    instruments: tuple[InstrumentRecord, ...]
+    transactions: tuple[Transaction, ...]
+    prices: tuple[tuple[str, tuple[RecordedPrice, ...]], ...]
+    watchlist: tuple[WatchlistEntry, ...]
+    derivatives: tuple[DerivativeInputs, ...]
+
+
+def _read_database_snapshot(path: Path) -> _DatabaseSnapshot:
+    """Open an existing current journal read-only and read all tables in one snapshot.
+
+    :param path: Private path of the journal database.
+    :return: Consistent snapshot of instruments, bookings, manual prices, watchlist and derivatives.
+    :raises JournalDbError: The database cannot be opened or read, or has a different schema version.
+    """
+    from portfolio_dashboard.journal_db.bookings import JournalRepository
+    from portfolio_dashboard.journal_db.database import (
+        JournalDbError,
+        open_current_journal,
+    )
+
+    try:
+        with closing(open_current_journal(path, read_only=True)) as db, db:
+            repo = JournalRepository(db)
+            # Deferred BEGIN pins the snapshot at the first SELECT below so concurrent
+            # commits are either fully included or fully excluded across all tables.
+            db.execute("BEGIN")
+            # Repository records carry source_row 0; number each table stably from 1 so
+            # consumers that key positions by source_row never collide.
+            instruments = tuple(
+                replace(record, source_row=row)
+                for row, record in enumerate(repo.instruments(), start=1)
+            )
+            transactions = tuple(
+                replace(version.as_transaction(), source_row=row)
+                for row, version in enumerate(repo.valid_bookings(), start=1)
+            )
+            prices = tuple(
+                (record.isin, repo.manual_prices(record.isin))
+                for record in instruments
+            )
+            watchlist = repo.watchlist_entries()
+            derivatives = tuple(
+                item for record in instruments
+                if (item := repo.derivative(record.isin)) is not None
+            )
+    except (sqlite3.Error, ValueError, DecimalException):
+        # A value that cannot be decoded is a failed read; its error may quote the value.
+        raise JournalDbError(_JOURNAL_READ_FAILED) from None
+    return _DatabaseSnapshot(instruments, transactions, prices, watchlist, derivatives)
+
+
+@dataclass(frozen=True, slots=True)
+class DatabaseJournalSource:
+    """Read the journal from a private SQLite database without creating or migrating it."""
+
+    path: Path = field(repr=False)
+    venues: Mapping[str, str] = field(repr=False)
+
+    def read_journal(self, attempted_at: datetime) -> JournalReadResult:
+        """Read one consistent journal snapshot and build the depot with ``build_portfolio``.
+
+        :param attempted_at: Time of the read, with a time zone.
+        :return: Snapshot, verified listings, tables and ledger; ``FAILED`` on read errors.
+        """
+        from portfolio_dashboard.journal_db.database import JournalDbError
+        from portfolio_dashboard.sheet_tables import (
+            ManualPrice,
+            Tables,
+            build_portfolio,
+        )
+        from portfolio_dashboard.sheets_adapter import JournalReadResult
+
+        PortfolioSnapshot(attempted_at, SnapshotStatus.COMPLETE)  # validates the clock
+        try:
+            snapshot = _read_database_snapshot(self.path)
+        except JournalDbError as exc:
+            return JournalReadResult(PortfolioSnapshot(
+                attempted_at, SnapshotStatus.FAILED,
+                warnings=(DataWarning(_JOURNAL_UNAVAILABLE, str(exc)),),
+            ))
+
+        price_rows = count(1)
+        prices = tuple(
+            ManualPrice(isin, entry.price_eur, next(price_rows), entry.day)
+            for isin, entries in snapshot.prices
+            for entry in entries
+        )
+        tables = Tables(snapshot.instruments, snapshot.transactions, prices)
+        result = build_portfolio(tables, imported_at=attempted_at, venues=self.venues)
+        return JournalReadResult(result.snapshot, result.listings, tables, result.ledger)
+
+    @property
+    def watchlist_reader(self) -> Callable[[datetime], WatchlistSnapshot] | None:
+        """Return None because database watchlist reading is handled in a later issue."""
+        return None
+
+    def read_leverage(self, attempted_at: datetime) -> LeverageReadResult:
+        """Read leverage inputs from one consistent read-only database snapshot.
+
+        :param attempted_at: Time of the read, with a time zone.
+        :return: Leverage inputs by product ISIN; ``complete=False`` on read errors.
+        """
+        from portfolio_dashboard.journal_db.database import JournalDbError
+        from portfolio_dashboard.portfolio_risk import Leverage
+        from portfolio_dashboard.sheets_adapter import LeverageReadResult
+
+        PortfolioSnapshot(attempted_at, SnapshotStatus.COMPLETE)  # validates the clock
+        try:
+            snapshot = _read_database_snapshot(self.path)
+        except JournalDbError as exc:
+            return LeverageReadResult(complete=False, warnings=(
+                DataWarning(_JOURNAL_UNAVAILABLE, str(exc), "derivate"),
+            ))
+        leverage = {
+            item.isin: Leverage(
+                item.direction == "Short",
+                item.factor_at_purchase,
+                item.price_at_purchase_eur,
+                item.underlying_at_purchase * item.fx_at_purchase,
+                item.underlying_now * item.fx_now,
+            )
+            for item in snapshot.derivatives
+        }
+        return LeverageReadResult(leverage)
