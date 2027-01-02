@@ -1,14 +1,17 @@
 """Verify the hosting guide, ADR 0020, settings parity and synthetic examples (#502)."""
 
-import ast
 import re
+import socket
 import sys
+from email.message import Message
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from conftest import copy_demo_snapshot
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from test_web_isolation import _NOW, _OWNER, _TREE, _Provider
 
@@ -29,6 +32,8 @@ _ALLOWED_LINK_HOSTS = {
     "cloud.google.com",
     "fly.io",
     "developers.cloudflare.com",
+    "www.cloudflare.com",
+    "firebase.google.com",
 }
 
 
@@ -59,35 +64,16 @@ def _anchors(page: Path) -> set[str]:
 
 
 def _code_hosted_settings() -> set[str]:
-    """Collect every environment variable read or forbidden by ``identity/config.py`` and ``web/hosted.py``."""
-    identity_text = Path(identity_config.__file__).read_text(encoding="utf-8")
-    keys = {
-        key for key in re.findall(r'"(APP_AUTH_[A-Z_]+)"', identity_text)
-        if not key.endswith("_")
+    """Collect every environment variable name quoted in ``identity/config.py`` and ``web/hosted.py``.
+
+    All upper-case names count, so a new setting fails the comparison without a change here. The
+    prefix ``APP_AUTH_`` is no setting of its own.
+    """
+    return {
+        name
+        for module in (identity_config, hosted)
+        for name in re.findall(r'"([A-Z][A-Z0-9_]*[A-Z0-9])"', Path(module.__file__).read_text(encoding="utf-8"))
     }
-    tree = ast.parse(Path(hosted.__file__).read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            name = node.targets[0].id
-            if name in {"_OWNER_SUBJECT_KEY", "_IDENTITY_DIR_KEY", "_SNAPSHOT_DIR_KEY", "_EMULATOR_KEY"}:
-                assert isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
-                keys.add(node.value.value)
-            elif name == "_R2_ENV_MAP":
-                for pair in node.value.elts:
-                    keys.add(pair.elts[1].value)
-            elif (
-                name == "port_source"
-                and isinstance(node.value, ast.Constant)
-                and isinstance(node.value.value, str)
-                and not node.value.value.startswith("--")
-            ):
-                keys.add(node.value.value)
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get":
-            if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
-                value = node.args[0].value
-                if value.startswith("DEPOT_WEB_") or value == "PORT":
-                    keys.add(value)
-    return keys
 
 
 def _code_check_settings() -> set[str]:
@@ -190,51 +176,104 @@ def test_local_links_of_hosting_docs_resolve(page):
         assert not anchor or anchor in _anchors(target), f"{page.name}: missing anchor {link}"
 
 
-def test_documented_check_command_and_runtime_settings_work_synthetically(tmp_path, monkeypatch, capsys):
-    """AC7: exercise the documented check command and hosted entry with synthetic settings offline."""
-    assert _CHECK_COMMAND in _GUIDE.read_text(encoding="utf-8")
-    assert hosted_check.main(["http://depot.example.invalid"]) == 2
-    assert "INVALID_URL" in capsys.readouterr().out
-
-    monkeypatch.setattr(hosted_check, "_check", lambda authority: [])
-    assert hosted_check.main(["https://depot.example.invalid"]) == 0
-    assert "OK Die Hosted-Prüfung war erfolgreich." in capsys.readouterr().out
-
-    monkeypatch.setattr(hosted_check, "_check", lambda authority: ["UNREACHABLE"])
-    monkeypatch.setattr(hosted_check, "_notify", lambda codes: None)
-    assert hosted_check.main(["https://depot.example.invalid"]) == 1
-    assert "UNREACHABLE" in capsys.readouterr().out
-
+@pytest.fixture
+def hosted_env(tmp_path, monkeypatch):
+    """Provide the documented settings with a synthetic provider and snapshot."""
     provider = _Provider(lambda: _NOW)
-    monkeypatch.setitem(
-        sys.modules,
-        "firebase_admin",
-        SimpleNamespace(
-            get_app=provider.admin.get_app,
-            initialize_app=provider.admin.initialize_app,
-            auth=provider.sdk,
-        ),
-    )
+    monkeypatch.setitem(sys.modules, "firebase_admin", SimpleNamespace(
+        get_app=provider.admin.get_app, initialize_app=provider.admin.initialize_app, auth=provider.sdk,
+    ))
     monkeypatch.setattr(hosted, "FirebaseSessions", partial(FirebaseSessions, clock=_NOW.timestamp))
-    snapshot = copy_demo_snapshot(tmp_path / "snapshot")
-    env = _TREE | {
+    return _TREE | {
         "HOST_OWNER_SUBJECT": _OWNER,
         "HOST_IDENTITY_DIR": str(tmp_path / "identity"),
-        "PORTFOLIO_SNAPSHOT_DIR": str(snapshot),
+        "PORTFOLIO_SNAPSHOT_DIR": str(copy_demo_snapshot(tmp_path / "snapshot")),
         "APP_AUTH_TLS_PROXY": "1",
     }
-    with pytest.raises(SystemExit, match="FIREBASE_AUTH_EMULATOR_HOST"):
-        hosted.build_app(env | {"FIREBASE_AUTH_EMULATOR_HOST": "127.0.0.1:9099"})
 
-    client = TestClient(
-        hosted.build_app(env),
-        base_url=_TREE["APP_AUTH_ORIGIN"],
-        headers={"X-Forwarded-Proto": "https"},
-    )
-    health = client.get("/health")
-    assert health.status_code == 200 and health.text == "ok"
-    assert client.get("/").status_code == 200
-    assert 'id="auth-form"' in client.get("/").text
-    dashboard = client.get("/dashboard", follow_redirects=False)
-    assert dashboard.status_code == 303 and dashboard.headers["location"] == "/"
-    assert client.get("/api/depot").status_code == 401
+
+@pytest.fixture
+def check(monkeypatch, capsys):
+    """Run the #509 check against ``answer(path)`` and return its exit code and printed codes."""
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+
+    def run(answer, url=_TREE["APP_AUTH_ORIGIN"]):
+        """Replay each probe through the ``http.client`` interface."""
+        def connect(_authority, **_options):
+            """Return one synthetic connection."""
+            connection = Mock()
+
+            def request(_method, path):
+                """Translate the answer into an ``http.client`` response."""
+                reply = answer(path)
+                response = MagicMock(status=reply.status_code, headers=Message())
+                for name, value in reply.headers.multi_items():
+                    response.headers[name] = value
+                response.read.side_effect = lambda limit: reply.content[:limit]
+                response.__enter__.return_value = response
+                connection.getresponse.return_value = response
+
+            connection.request.side_effect = request
+            return connection
+
+        monkeypatch.setattr(hosted_check, "HTTPSConnection", connect)
+        status = hosted_check.main([url])
+        return status, [line.split()[0] for line in capsys.readouterr().out.splitlines()]
+
+    return run
+
+
+def _visitor(env, origin=_TREE["APP_AUTH_ORIGIN"]):
+    """Return an anonymous visitor of the hosted app behind a TLS proxy at ``origin``."""
+    client = TestClient(hosted.build_app(env), base_url=origin, headers={"X-Forwarded-Proto": "https"})
+    return partial(client.get, follow_redirects=False)
+
+
+def test_visitor_without_account_sees_what_the_guide_says(hosted_env):
+    """AC7: the anonymous answers match the section on visitors, and the emulator is refused."""
+    get = _visitor(hosted_env)
+    assert (get("/health").status_code, get("/health").text) == (200, "ok")
+    assert get("/").status_code == 200 and 'id="auth-form"' in get("/").text
+    assert (get("/dashboard").status_code, get("/dashboard").headers["location"]) == (303, "/")
+    for path in ("/api/depot", "/api/watchlist", "/api/markets", "/api/valuation", "/api/companies"):
+        assert get(path).status_code == 401, path
+    with pytest.raises(SystemExit, match="FIREBASE_AUTH_EMULATOR_HOST"):
+        hosted.build_app(hosted_env | {"FIREBASE_AUTH_EMULATOR_HOST": "127.0.0.1:9099"})
+
+
+def test_check_gives_the_result_each_step_names(hosted_env, check):
+    """AC2/AC7: start, domain change and switching off end with the documented codes."""
+    steps = _section(_GUIDE.read_text(encoding="utf-8"), "## Schritt-für-Schritt-Einrichtung")
+    start = _section(steps, "### 3. Start (Container bereitstellen und starten)")
+    domain = _section(steps, "### 5. Domain (Eigene Domain und TLS)")
+    shutdown = _section(steps, "### 7. Abschalten (Vollständiger Rückbau ohne Anbieter-Support)")
+
+    assert check(_visitor(hosted_env)) == (0, ["OK"])
+    # The check cannot see that sign-in is off, so the step has to name the key itself.
+    without_key = {name: value for name, value in hosted_env.items() if name != "APP_AUTH_FIREBASE_API_KEY"}
+    assert check(_visitor(without_key)) == (0, ["OK"])
+    assert "`APP_AUTH_FIREBASE_API_KEY`" in start
+
+    old_origin = "https://old.example.test"
+    assert check(_visitor(hosted_env, old_origin), old_origin) == (1, ["PRIVATE_STATUS"])
+    assert "`PRIVATE_STATUS`" in domain
+
+    def no_dns(_path):
+        """Fail like a name without a DNS entry."""
+        raise socket.gaierror
+
+    assert check(no_dns) == (1, ["UNREACHABLE"])
+    status, codes = check(TestClient(FastAPI()).get)  # A platform without the service answers 404.
+    assert status == 1
+    assert {"HEALTH_INVALID", "SIGN_IN_INVALID"} <= set(codes)
+    assert not {"OK", "PRIVATE_OPEN", "UNREACHABLE"} & set(codes)
+    for code in ("UNREACHABLE", "HEALTH_INVALID", "SIGN_IN_INVALID"):
+        assert f"`{code}`" in shutdown
+
+
+def test_documented_build_matches_the_dockerfile():
+    """The build command names an existing target and the platform Cloud Run requires."""
+    match = re.search(r"`docker build --platform linux/amd64 --target (\w+) \.`", _GUIDE.read_text(encoding="utf-8"))
+    assert match is not None
+    assert re.search(rf"^FROM \S+ AS {match.group(1)}$", (_ROOT / "Dockerfile").read_text(encoding="utf-8"), re.M)
