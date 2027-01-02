@@ -19,6 +19,7 @@ from portfolio_dashboard.journal_db.bookings import (
     Booking,
     BookingVersion,
     JournalRepository,
+    WatchlistEntry,
 )
 from portfolio_dashboard.journal_db.sheet_import import import_frozen
 from portfolio_dashboard.journal_source import (
@@ -34,6 +35,7 @@ from portfolio_dashboard.models import (
     Position,
     SnapshotStatus,
     Valuation,
+    ValueStatus,
 )
 from portfolio_dashboard.sheet_tables import (
     INSTRUMENT_COLUMNS,
@@ -42,7 +44,12 @@ from portfolio_dashboard.sheet_tables import (
     TRANSACTION_COLUMNS,
     InstrumentRecord,
 )
-from portfolio_dashboard.watchlist_sheet import BASIC_HEADERS
+from portfolio_dashboard.watchlist_sheet import (
+    BASIC_HEADERS,
+    OPTIONAL_HEADERS,
+    WatchlistRowStatus,
+    parse_watchlist_rows,
+)
 
 NOW = datetime(2026, 2, 1, 12, 0, tzinfo=UTC)
 STOCK_A = "XX0000000001"
@@ -162,10 +169,11 @@ def test_db_source_matches_sheet_path_and_leverage(db_path: Path, parity_export:
     )
     sheet_source: JournalSource = SheetsJournalSource(config, session, DEPOT_VENUES)
     db_source: JournalSource = DatabaseJournalSource(db_path, DEPOT_VENUES)
-    assert db_source.watchlist_reader is None
+    assert db_source.watchlist_reader is not None
 
     sheet_result = sheet_source.read_journal(NOW)
     db_result = db_source.read_journal(NOW)
+    db_watchlist = db_source.watchlist_reader(NOW)
     sheet_leverage = sheet_source.read_leverage(NOW)
     db_leverage = db_source.read_leverage(NOW)
 
@@ -202,8 +210,10 @@ def test_db_source_matches_sheet_path_and_leverage(db_path: Path, parity_export:
     assert set(db_result.listings) == set(sheet_result.listings)
     assert db_leverage == sheet_leverage
     assert DERIVATIVE in db_leverage.leverage
+    assert db_watchlist.status is SnapshotStatus.COMPLETE
+    assert [item.isin for item in db_watchlist.items] == [STOCK_A]
 
-    for value in (repr(db_source), repr(db_result), repr(db_leverage)):
+    for value in (repr(db_source), repr(db_result), repr(db_watchlist), repr(db_leverage)):
         for secret in (str(db_path), db_path.name, STOCK_A, STOCK_B, NAME_A, NAME_B):
             assert secret not in value
 
@@ -242,16 +252,20 @@ def test_empty_initialized_database_is_complete_empty_depot(db_path: Path):
     """An initialized current database with no rows is a valid empty depot, not FAILED."""
     with closing(open_journal(db_path, create=True)):
         pass
-    result = DatabaseJournalSource(db_path, DEPOT_VENUES).read_journal(NOW)
+    source = DatabaseJournalSource(db_path, DEPOT_VENUES)
+    result = source.read_journal(NOW)
+    watchlist = source.read_watchlist(NOW)
     assert result.snapshot.status is SnapshotStatus.COMPLETE
     assert result.snapshot.positions == ()
     assert result.tables is not None
     assert result.tables.instruments == result.tables.transactions == result.tables.prices == ()
     assert result.ledger is not None and not result.ledger.holdings
+    assert watchlist.status is SnapshotStatus.COMPLETE
+    assert watchlist.items == () and watchlist.warnings == ()
 
 
-def _assert_failed_without_path(result, leverage, path: Path) -> None:
-    """Verify fixed code, German text and absence of file path on both read methods."""
+def _assert_failed_without_path(result, leverage, path: Path, watchlist=None) -> None:
+    """Verify fixed code, German text and absence of file path on all read methods."""
     assert result.snapshot.status is SnapshotStatus.FAILED
     assert result.snapshot.positions == ()
     assert result.tables is None and result.ledger is None
@@ -261,6 +275,15 @@ def _assert_failed_without_path(result, leverage, path: Path) -> None:
     assert "Journaldatenbank" in warning.message
     assert "database is locked" not in warning.message.casefold()
     assert str(path) not in warning.message and path.name not in warning.message
+
+    if watchlist is not None:
+        assert watchlist.status is SnapshotStatus.FAILED
+        assert watchlist.items == ()
+        assert len(watchlist.warnings) == 1
+        wl_warning = watchlist.warnings[0]
+        assert wl_warning.code == "journal_unavailable"
+        assert "Journaldatenbank" in wl_warning.message
+        assert str(path) not in wl_warning.message and path.name not in wl_warning.message
 
     assert leverage.complete is False and leverage.leverage == {}
     assert len(leverage.warnings) == 1
@@ -274,7 +297,9 @@ def test_missing_database_returns_failed_and_never_creates_file(db_path: Path):
     """AC3: a missing file yields FAILED without creating the database."""
     missing = db_path.with_name("missing.db")
     source = DatabaseJournalSource(missing, DEPOT_VENUES)
-    _assert_failed_without_path(source.read_journal(NOW), source.read_leverage(NOW), missing)
+    _assert_failed_without_path(
+        source.read_journal(NOW), source.read_leverage(NOW), missing, source.read_watchlist(NOW),
+    )
     assert not missing.exists()
 
 
@@ -287,7 +312,9 @@ def test_locked_database_returns_failed_on_open_and_read(db_path: Path, monkeypa
 
     with closing(sqlite3.connect(db_path, isolation_level=None, timeout=0.05)) as writer:
         writer.execute("BEGIN EXCLUSIVE")
-        _assert_failed_without_path(source.read_journal(NOW), source.read_leverage(NOW), db_path)
+        _assert_failed_without_path(
+            source.read_journal(NOW), source.read_leverage(NOW), db_path, source.read_watchlist(NOW),
+        )
 
     real_open = database.open_current_journal
     holder: list[sqlite3.Connection] = []
@@ -439,6 +466,8 @@ def test_read_journal_validates_timezone_and_handles_2000_bookings(db_path: Path
     with pytest.raises(ValueError, match="timezone"):
         source.read_journal(datetime(2026, 2, 1, 12, 0))
     with pytest.raises(ValueError, match="timezone"):
+        source.read_watchlist(datetime(2026, 2, 1, 12, 0))
+    with pytest.raises(ValueError, match="timezone"):
         source.read_leverage(datetime(2026, 2, 1, 12, 0))
 
     with closing(open_journal(db_path, create=True)) as db:
@@ -460,3 +489,213 @@ def test_read_journal_validates_timezone_and_handles_2000_bookings(db_path: Path
     assert len(result.snapshot.positions) == 1
     assert result.snapshot.positions[0].quantity == Decimal(2000)
     assert result.snapshot.positions[0].cost_basis.amount_eur == Decimal(20000)
+
+
+def test_db_watchlist_matches_sheet_mappings_in_name_order(db_path: Path, parity_export: dict):
+    """AC1 (#493): imported watchlist matches Sheet mappings in name order with empty Sheet columns."""
+    from portfolio_dashboard.sheet_parser import NumberLocale
+
+    unverified = "XX0000000005"
+    unverified_name = "Synthetic Amber Unverified"
+    tokyo, paris = "XX0000000006", "XX0000000007"
+    parity_export["tables"]["instrumente"] += [
+        [unverified, unverified_name, "Aktie", "share", "", "", "Watch"],
+        # Exchanges outside DEPOT_VENUES are priced in the watchlist only.
+        [tokyo, "Synthetic Tokyo Share", "Aktie", "share", "", "", "Watch", "TYO:9999", "9999.T", "JPX", "JPY", "2026-01-01"],
+        [paris, "Synthetic Paris Share", "Aktie", "share", "", "", "Watch", "EPA:SYP", "SYP.PA", "PAR", "EUR", "2026-01-01"],
+    ]
+    wl_headers = [*BASIC_HEADERS, *OPTIONAL_HEADERS, "notiz"]
+    wl_rows = [
+        [NAME_FUND, "51,20", "0,5", "0,25", "FND", "ETF", "FND.DE", "GER", "EUR", "Index", FUND, "note fund"],
+        [NAME_B, "25,50", "-1,0", "-0,25", "BETA", "Aktie", "BETA", "NYQ", "USD", "Growth", STOCK_B, "note b"],
+        [unverified_name, "10,00", "2,0", "0,20", "", "Aktie", "", "", "", "Watch", unverified, "note amber"],
+        [NAME_A, "17,25", "1,5", "0,25", "ALF", "Aktie", "ALF.DE", "GER", "EUR", "Core", STOCK_A, "note a"],
+        [NAME_DERIV, "5,00", "0,1", "0,01", "", "Derivat", "", "", "", "Hebel", DERIVATIVE, "note deriv"],
+        ["Synthetic Tokyo Share", "8,00", "0,1", "0,01", "9999", "Aktie", "9999.T", "JPX", "JPY", "Watch", tokyo, ""],
+        ["Synthetic Paris Share", "9,00", "0,1", "0,01", "SYP", "Aktie", "SYP.PA", "PAR", "EUR", "Watch", paris, ""],
+    ]
+    parity_export["tables"]["watchlist"] = [wl_headers, *wl_rows]
+    _import_into(db_path, parity_export)
+
+    sheet_wl = parse_watchlist_rows(
+        wl_headers, wl_rows, imported_at=NOW, number_locale=NumberLocale.GERMAN, header_row=4,
+    ).snapshot
+    db_wl = DatabaseJournalSource(db_path, DEPOT_VENUES).read_watchlist(NOW)
+    assert db_wl.status is SnapshotStatus.COMPLETE
+    assert [item.name for item in db_wl.items] == sorted(
+        (item.name for item in sheet_wl.items), key=str.casefold
+    )
+    assert [item.source_row for item in db_wl.items] == list(range(1, len(wl_rows) + 1))
+
+    sheet_by_isin = {item.isin: item for item in sheet_wl.items}
+    for item in db_wl.items:
+        sheet_item = sheet_by_isin[item.isin]
+        assert item.name == sheet_item.name
+        assert item.mapping == sheet_item.mapping
+        assert item.instrument_type == sheet_item.instrument_type
+        assert item.category == sheet_item.category
+        assert item.ticker == sheet_item.ticker
+        assert item.status is sheet_item.status
+        assert _strip_warning_rows(item.warnings) == _strip_warning_rows(sheet_item.warnings)
+        assert item.sheet_price.status is ValueStatus.MISSING
+        assert item.sheet_price.price is None
+        assert item.sheet_change_percent_points is None
+        assert item.sheet_net_change_eur is None
+        assert (item.mapping is not None) is (item.isin in {STOCK_A, STOCK_B, FUND, tokyo, paris})
+
+
+def test_provisional_and_invalid_verified_listings_have_no_mapping(db_path: Path):
+    """Provisional entries never map; non-provisional rows reuse depot verified_listings rules."""
+    from portfolio_dashboard.instruments import EquityForm
+
+    dup_a, dup_b, bad_ccy = "XX0000000011", "XX0000000012", "XX0000000013"
+    prov_verified = "XX0000000014"
+    with closing(open_journal(db_path, create=True)) as db, db:
+        repo = JournalRepository(db)
+        for record in (
+            InstrumentRecord(dup_a, "Beta Dup A", InstrumentType.STOCK, 0,
+                             equity_form=EquityForm.SHARE,
+                             yahoo_symbol="DUP.DE", yahoo_venue="GER", currency="EUR",
+                             verified_on=date(2026, 1, 1)),
+            InstrumentRecord(dup_b, "Gamma Dup B", InstrumentType.STOCK, 0,
+                             equity_form=EquityForm.SHARE,
+                             yahoo_symbol="DUP.DE", yahoo_venue="GER", currency="EUR",
+                             verified_on=date(2026, 1, 1)),
+            InstrumentRecord(bad_ccy, "Delta Bad Ccy", InstrumentType.STOCK, 0,
+                             equity_form=EquityForm.SHARE,
+                             yahoo_symbol="BAD.DE", yahoo_venue="GER", currency="USD",
+                             verified_on=date(2026, 1, 1)),
+            InstrumentRecord(prov_verified, "Alpha Provisional", InstrumentType.STOCK, 0,
+                             equity_form=EquityForm.SHARE,
+                             yahoo_symbol="PRV.DE", yahoo_venue="GER", currency="EUR",
+                             verified_on=date(2026, 1, 1)),
+        ):
+            repo.add_instrument(record)
+        repo.add_watchlist_entry(WatchlistEntry(dup_a, provisional=False))
+        repo.add_watchlist_entry(WatchlistEntry(bad_ccy, provisional=False))
+        repo.add_watchlist_entry(WatchlistEntry(prov_verified, provisional=True))
+
+    watchlist = DatabaseJournalSource(db_path, DEPOT_VENUES).read_watchlist(NOW)
+    assert watchlist.status is SnapshotStatus.COMPLETE
+    by_isin = {item.isin: item for item in watchlist.items}
+    assert by_isin[prov_verified].status is WatchlistRowStatus.SHEET_ONLY
+    assert by_isin[prov_verified].mapping is None
+    assert by_isin[prov_verified].warnings == ()
+    assert by_isin[dup_a].mapping is None
+    assert [w.code for w in by_isin[dup_a].warnings] == ["duplicate_yahoo_symbol"]
+    assert by_isin[dup_a].warnings[0].source_row == by_isin[dup_a].source_row
+    assert by_isin[bad_ccy].mapping is None
+    assert [w.code for w in by_isin[bad_ccy].warnings] == ["incomplete_listing"]
+    assert by_isin[bad_ccy].warnings[0].source_row == by_isin[bad_ccy].source_row
+
+
+def test_pin_snapshot_shares_one_snapshot_across_journal_watchlist_and_leverage(db_path: Path):
+    """Pinned source serves depot, watchlist and leverage from the exact same SQLite snapshot."""
+    with closing(open_journal(db_path, create=True)) as db, db:
+        repo = JournalRepository(db)
+        repo.add_instrument(InstrumentRecord(STOCK_A, NAME_A, InstrumentType.STOCK, 0))
+        repo.add_booking(Booking(date(2026, 1, 2), STOCK_A, TransactionKind.BUY, Decimal(2), Decimal(20)))
+        repo.add_watchlist_entry(WatchlistEntry(STOCK_A, provisional=True))
+
+    pinned = DatabaseJournalSource(db_path, DEPOT_VENUES).pin_snapshot()
+    with closing(open_journal(db_path)) as writer, writer:
+        writer_repo = JournalRepository(writer)
+        writer_repo.add_instrument(InstrumentRecord(STOCK_B, NAME_B, InstrumentType.STOCK, 0))
+        writer_repo.add_instrument(InstrumentRecord(DERIVATIVE, NAME_DERIV, InstrumentType.DERIVATIVE, 0))
+        writer_repo.add_booking(Booking(date(2026, 1, 3), STOCK_B, TransactionKind.BUY, Decimal(1), Decimal(10)))
+        writer_repo.add_watchlist_entry(WatchlistEntry(STOCK_B, provisional=True))
+        writer.execute(
+            "INSERT INTO derivat VALUES (1, ?, 'Long', '3', '10', '1', '5', '11', '1')",
+            (DERIVATIVE,),
+        )
+
+    assert [p.instrument.instrument_id for p in pinned.read_journal(NOW).snapshot.positions] == [STOCK_A]
+    assert [item.isin for item in pinned.read_watchlist(NOW).items] == [STOCK_A]
+    assert pinned.read_leverage(NOW).leverage == {}
+
+    fresh = DatabaseJournalSource(db_path, DEPOT_VENUES)
+    assert {p.instrument.instrument_id for p in fresh.read_journal(NOW).snapshot.positions} == {STOCK_A, STOCK_B}
+    assert {item.isin for item in fresh.read_watchlist(NOW).items} == {STOCK_A, STOCK_B}
+    assert DERIVATIVE in fresh.read_leverage(NOW).leverage
+
+    missing_pinned = DatabaseJournalSource(db_path.with_name("absent.db"), DEPOT_VENUES).pin_snapshot()
+    _assert_failed_without_path(
+        missing_pinned.read_journal(NOW),
+        missing_pinned.read_leverage(NOW),
+        db_path.with_name("absent.db"),
+        missing_pinned.read_watchlist(NOW),
+    )
+
+
+def test_orphan_watchlist_row_fails_read(db_path: Path):
+    """An orphan watchlist row (bypassed FK) fails cleanly with journal_unavailable."""
+    with closing(open_journal(db_path, create=True)) as db:
+        db.execute("PRAGMA foreign_keys = OFF")
+        with db:
+            db.execute("INSERT INTO watchlist VALUES (1, ?, NULL, 1)", (STOCK_A,))
+    source = DatabaseJournalSource(db_path, DEPOT_VENUES)
+    _assert_failed_without_path(
+        source.read_journal(NOW), source.read_leverage(NOW), db_path, source.read_watchlist(NOW),
+    )
+
+
+def test_leverage_shares_validation_with_parse_leverage(db_path: Path):
+    """AC4 (#493): invalid stored leverage rows yield the same invalid_leverage warning as Sheet parsing."""
+    from portfolio_dashboard.sheet_tables import parse_leverage
+
+    with closing(open_journal(db_path, create=True)) as db, db:
+        repo = JournalRepository(db)
+        repo.add_instrument(InstrumentRecord(DERIVATIVE, NAME_DERIV, InstrumentType.DERIVATIVE, 0))
+        repo.add_instrument(InstrumentRecord("X-00001", "Internal Deriv", InstrumentType.DERIVATIVE, 0))
+        db.execute("INSERT INTO derivat VALUES (1, ?, 'Long', '0', '10', '1', '5', '11', '1')", (DERIVATIVE,))
+        db.execute("INSERT INTO derivat VALUES (1, 'X-00001', 'Long', '3', '10', '1', '5', '11', '1')")
+
+    db_leverage = DatabaseJournalSource(db_path, DEPOT_VENUES).read_leverage(NOW)
+    _, sheet_warnings = parse_leverage([
+        list(LEVERAGE_COLUMNS),
+        [DERIVATIVE, "Long", 0, 10, 1, 5, 11, 1],
+        ["X-00001", "Long", 3, 10, 1, 5, 11, 1],
+    ])
+    assert db_leverage.complete is True
+    assert db_leverage.leverage == {}
+    assert [
+        (w.code, w.message, w.field) for w in db_leverage.warnings
+    ] == [(w.code, w.message, w.field) for w in sheet_warnings]
+
+
+def test_missing_leverage_row_matches_sheet_reduced_risk(db_path: Path, parity_export: dict):
+    """AC4 (#493): a derivative without a derivat row gives the same warning and reduced risk as Sheet."""
+    from portfolio_dashboard.portfolio_risk import (
+        _NO_LEVERAGE_DATA,
+        RiskPosition,
+        build_risk,
+    )
+    from portfolio_dashboard.sheet_tables import parse_leverage
+
+    parity_export["tables"]["derivate"] = [list(LEVERAGE_COLUMNS)]
+    # Keep the derivative open so build_risk reports its missing leverage data.
+    parity_export["tables"]["transaktionen"] = [
+        row for row in parity_export["tables"]["transaktionen"] if row[0] != "T00008"
+    ]
+    _import_into(db_path, parity_export)
+
+    db_source = DatabaseJournalSource(db_path, DEPOT_VENUES)
+    db_journal = db_source.read_journal(NOW)
+    db_leverage = db_source.read_leverage(NOW)
+    sheet_leverage, sheet_warnings = parse_leverage([list(LEVERAGE_COLUMNS)])
+
+    assert db_leverage.complete is True
+    assert db_leverage.leverage == sheet_leverage == {}
+    assert db_leverage.warnings == sheet_warnings == ()
+
+    positions = (
+        RiskPosition(STOCK_A, Decimal(4), Decimal(100), "Core"),
+        RiskPosition(DERIVATIVE, Decimal(1), Decimal(11), "Hebel", True, STOCK_A),
+    )
+    risk_kwargs = {"as_of": NOW.date(), "lots": db_journal.ledger.lots, "returns": {}, "benchmark": {}}
+    db_risk = build_risk(positions, leverage=db_leverage.leverage, **risk_kwargs)
+    sheet_risk = build_risk(positions, leverage=sheet_leverage, **risk_kwargs)
+    assert db_risk == sheet_risk
+    assert db_risk.leverage_eur.value is None and db_risk.leverage_eur.reason == _NO_LEVERAGE_DATA
+    assert db_risk.products[0].exposure_eur.value is None
+    assert db_risk.products[0].exposure_eur.reason == _NO_LEVERAGE_DATA

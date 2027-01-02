@@ -37,7 +37,11 @@ from portfolio_dashboard.config import (
     parse_watchlist_range,
 )
 from portfolio_dashboard.instruments import EquityForm, VerifiedListing
-from portfolio_dashboard.journal_source import JournalSource, SheetsJournalSource
+from portfolio_dashboard.journal_source import (
+    JournalSource,
+    SheetsJournalSource,
+    build_journal_source,
+)
 from portfolio_dashboard.local_source import DEPOT_VENUES, venue_calendars
 from portfolio_dashboard.market_data import (
     FxObservation,
@@ -828,23 +832,31 @@ def build_local_watchlist_coordinator(
     session=None,
     *,
     provider_wrapper: Callable[[MarketDataProvider], MarketDataProvider] | None = None,
+    source: JournalSource | None = None,
 ) -> WatchlistRefreshCoordinator | None:
-    """Local mode: None without ``PORTFOLIO_WATCHLIST_RANGE``.
+    """Local mode: build the watchlist coordinator for the selected journal source.
 
-    Pass the depot's session to share one read-only service-account session.
+    With ``google_sheets``, returns ``None`` without ``PORTFOLIO_WATCHLIST_RANGE``.
+    With ``journal_db``, ``PORTFOLIO_WATCHLIST_RANGE`` is ignored. Pass the depot's
+    session or source to share one read-only session or database snapshot.
 
     :param config: Application runtime configuration.
     :param session: Optional shared read-only Google Sheets session.
     :param provider_wrapper: Optional wrapper around each built market data provider.
+    :param source: Optional pre-built journal source shared within one run.
     :return: Configured ``WatchlistRefreshCoordinator``, or ``None`` if unconfigured.
     """
-    if config.source.watchlist_range is None:
-        return None
-    if session is None:
-        from portfolio_dashboard.sheets_session import build_readonly_session
+    if source is None:
+        if config.source.kind is SourceKind.JOURNAL_DB:
+            source = build_journal_source(config.source, DEPOT_VENUES)
+        elif config.source.watchlist_range is None:
+            return None
+        else:
+            if session is None:
+                from portfolio_dashboard.sheets_session import build_readonly_session
 
-        session = build_readonly_session(config.source.credentials_file)
-    source = SheetsJournalSource(config.source, session, DEPOT_VENUES)
+                session = build_readonly_session(config.source.credentials_file)
+            source = SheetsJournalSource(config.source, session, DEPOT_VENUES)
     return _coordinator(config, source, provider_wrapper=provider_wrapper)
 
 
