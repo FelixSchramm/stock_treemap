@@ -263,14 +263,29 @@ class JournalRepository:
         self._begin_write()
         if replay := self._replay(booking):
             return replay
+        proposed = BookingVersion(
+            self._account_id, f"T{self.next_booking_number():05d}", 1, booking, datetime.now(UTC), None, False,
+        )
+        return self._append(proposed, bestaetigt=bestaetigt)
+
+    def next_booking_number(self) -> int:
+        """Find the next booking number in the caller's snapshot, including removals."""
         row = self._db.execute(
             "SELECT txn_id FROM buchung WHERE konto_id = ? "
             "ORDER BY length(ltrim(substr(txn_id, 2), '0')) DESC, ltrim(substr(txn_id, 2), '0') DESC LIMIT 1",
             (self._account_id,),
         ).fetchone()
-        number = int(row[0][1:]) + 1 if row else 1
-        proposed = BookingVersion(self._account_id, f"T{number:05d}", 1, booking, datetime.now(UTC), None, False)
-        return self._append(proposed, bestaetigt=bestaetigt)
+        return int(row[0][1:]) + 1 if row else 1
+
+    def bookings_for_preview(self, key: str) -> tuple[BookingVersion, ...]:
+        """Find the immutable receipt rows under a preview's request-ID prefix."""
+        prefix = f"preview:{key}"
+        rows = self._db.execute(
+            f"SELECT {_BOOKING_COLUMNS} FROM buchung WHERE konto_id = ? AND anfrage_id >= ? AND anfrage_id < ? "
+            "ORDER BY anfrage_id",
+            (self._account_id, f"{prefix}:", f"{prefix};"),
+        )
+        return tuple(self._read_version(row) for row in rows)
 
     def correct_booking(
         self, txn_id: str, booking: Booking, *, reason: str, bestaetigt: bool = False,

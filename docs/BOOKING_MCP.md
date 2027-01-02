@@ -1,4 +1,36 @@
-# Buchungsvorschau und Bestätigung über MCP (#512)
+# Buchungsvorschau und Bestätigung über MCP
+
+## Aktive Journaldatenbank (#693)
+
+Mit `PORTFOLIO_SOURCE=journal_db` nutzt der private MCP-Dienst die
+[Journaldatenbank](JOURNAL_DB.md) als Buchungsziel. Der vorhandene MCP-Zugangsschutz,
+`JOURNAL_WRITES_ENABLED=1` und der Aktivmarker in `journal_aktiv` sind
+Voraussetzungen. Die Umschaltung und das Setzen des Markers erfolgen separat.
+
+`preview_booking` und `preview_bookings` lesen das Journal schreibgeschützt.
+Sie zeigen Stückzahl und Kosten vor und nach der Buchung, betroffene Verkäufe
+und Warnungen. Stammdaten einer neuen Position werden mit dem ersten Kauf
+gespeichert. Dubletten verlangen eine ausdrückliche Bestätigung der betroffenen
+Zeile. Setze dazu in einer erneuten Sammelvorschau `accept_warnings=true` an dieser
+Zeile. Bei der Einzelvorschau genügt der gleichnamige Parameter.
+
+`commit_booking` prüft den Journalstand unter einer Schreibsperre und speichert
+alle geplanten Buchungen atomar. Ein Token gilt zehn Minuten. Ein erneuter
+Aufruf mit demselben Token bestätigt eine bereits gespeicherte Buchung anhand
+ihrer Anfrage-ID, auch nach einem Neustart. Ungespeicherte Vorschauen brauchen
+nach einem Neustart ein neues Token.
+
+Nach dem Commit folgen Rücklesung, Sicherung und Dashboard-Aktualisierung.
+Eine ausstehende Sicherung oder Aktualisierung wird im Ergebnis separat
+gemeldet. Der MCP-Dienst braucht dafür die Einstellungen der
+[Sicherung](JOURNAL_DB.md#verschlüsselte-sicherung); den Grund eines Fehlers
+nennt sein Log unter `booking_backup_pending`. Nach einem Absturz kann der Status
+unbekannt sein. Eine lokal ausstehende Kopie kann mit `journal_db backup --pending`
+übertragen werden.
+Falls noch keine Sicherung erstellt wurde, erstellt `journal_db backup` eine
+neue. Eine fehlende Aktualisierung übernimmt der Nachtlauf.
+
+## Sheet-Journal (#512)
 
 `src/portfolio_dashboard/mcp_server/booking_tools.py` verbindet den reinen
 Planer (`booking_plan.py`) mit dem abgesicherten Schreibadapter

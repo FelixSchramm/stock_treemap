@@ -67,6 +67,7 @@ from portfolio_dashboard.mcp_server.depot_tools import (
     read_risk,
     transactions_payload,
 )
+from portfolio_dashboard.mcp_server.journal_db_booking import DatabaseBookingService
 from portfolio_dashboard.mcp_server.report_tools import (
     McpReportPreviewStore,
     preview_report_tool,
@@ -213,6 +214,8 @@ PREVIEW_BOOKINGS_DESCRIPTION = (
     "Verkauf zum Restwert) in Reihenfolge von Datum und Eingabe, ohne Schreibzugriff und ohne "
     "Protokolleintrag. Zeilen bauen aufeinander auf; Zeilen mit bereits bekannter broker_ref "
     "werden als übersprungen gelistet, gleiche Zeilen ohne broker_ref als Warnung. "
+    "Beim Datenbankjournal muss jede mögliche Dublette einzeln mit accept_warnings=true "
+    "in der betroffenen Zeile einer neuen Vorschau bestätigt werden. "
     "Ein Fehler verhindert jedes Token und nennt jede fehlerhafte Zeile mit Grund. "
     "Zeige alle Zeilen, übersprungenen Einträge und Warnungen vollständig an, frage "
     "ausdrücklich nach und rufe commit_booking erst nach einem ausdrücklichen Ja des "
@@ -221,12 +224,12 @@ PREVIEW_BOOKINGS_DESCRIPTION = (
 )
 COMMIT_BOOKING_DESCRIPTION = (
     "Schreibt eine zuvor geprüfte Einzel- oder Sammelvorschau ausschließlich anhand des "
-    "Vorschau-Tokens in einer Anfrage in das Sheet-Journal und liest txn_id sowie Stückzahl "
+    "Vorschau-Tokens in einer Transaktion oder Sheet-Anfrage und liest txn_id sowie Stückzahl "
     "vor und nach jeder Buchung zurück. Prüft vorher erneut den Journalstand; bei jeder "
     "Änderung wird mit „Bitte neue Vorschau“ abgelehnt und nichts geschrieben. Zeige die "
     "Vorschau vorher vollständig an, frage ausdrücklich nach und rufe dieses Tool "
     "ausschließlich nach einem ausdrücklichen Ja des Besitzers zu genau dieser Vorschau auf. "
-    "Ein zweiter Aufruf mit demselben Token liefert das erste Ergebnis ohne erneutes Schreiben. "
+    "Ein zweiter Aufruf mit demselben Token bestätigt eine bereits gespeicherte Buchung. "
     "Ist JOURNAL_WRITES_ENABLED nicht 1, meldet das Tool, dass Buchungen deaktiviert sind."
 )
 INTERNAL_PREVIEW_BOOKING_ERROR_MESSAGE = "Interner Fehler bei der Buchungsvorschau."
@@ -1563,7 +1566,7 @@ def create_mcp_app(
     report_store: AnalysisReportRepository | None = None,
     master_db_path: Path | None = None,
     fresh_load_service: FreshLoadService | None = None,
-    booking_service: BookingService | None = None,
+    booking_service: BookingService | DatabaseBookingService | None = None,
     watchlist_change_service: WatchlistChangeService | None = None,
     refresh_client: RequestClient | None = None,
     journal_source_label: str = "Sheet",
@@ -1703,15 +1706,15 @@ def create_mcp_app(
             else None
         ),
         preview_correction_provider=(
-            booking_service.preview_correction if booking_service is not None else None
+            booking_service.preview_correction if isinstance(booking_service, BookingService) else None
         ),
         list_changes_provider=(
             (lambda limit: booking_service.list_changes(limit=limit))
-            if booking_service is not None
+            if isinstance(booking_service, BookingService)
             else None
         ),
         preview_undo_provider=(
-            booking_service.preview_undo if booking_service is not None else None
+            booking_service.preview_undo if isinstance(booking_service, BookingService) else None
         ),
         refresh_status_provider=_refresh_status_provider,
     )

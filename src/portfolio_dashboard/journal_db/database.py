@@ -189,6 +189,12 @@ def _migrate(db: sqlite3.Connection, migrations: list[str]) -> None:
         db.execute("COMMIT")
 
 
+def active_journal_since(db: sqlite3.Connection) -> str | None:
+    """Read the UTC activation marker from the caller's transaction."""
+    row = db.execute("SELECT aktiv_seit FROM journal_aktiv WHERE singleton = 1").fetchone()
+    return row[0] if row is not None else None
+
+
 def open_journal(path: str | Path, *, create: bool = False) -> sqlite3.Connection:
     """Open the journal database at its newest schema version.
 
