@@ -29,7 +29,25 @@ jobs:
       - name: Inspect the web image file list
         run: |
           docker run --rm --network none --user 0 --entrypoint find depot-web:ci / -xdev > "$RUNNER_TEMP/web-files"
+          python3 - > "$RUNNER_TEMP/demo-files" <<'PY'
+          import json
+          from pathlib import Path
+
+          manifest_path = Path("src/portfolio_dashboard/demo_snapshot/manifest.json")
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          print("manifest.json", *(item["object"] for item in manifest["files"].values()), sep="\n")
+          PY
           awk '
+            NR == FNR { demo_files[$0] = 1; next }
+            {
+              demo = $0
+              if (sub(/^\/app\/\.venv\/lib\/python[^/]+\/site-packages\/portfolio_dashboard\/demo_snapshot\//, "", demo)) {
+                if (demo != "analysis" && !(demo in demo_files)) {
+                  bad["snapshot path"] = 1
+                }
+                next
+              }
+            }
             { path = tolower($0) }
             path ~ /\/(\.git|\.env(\.[^/]*)?|secrets)(\/|$)/ { bad["environment, secrets or Git path"] = 1 }
             path ~ /\/(test|tests)(\/|$)|\/test_[^/]*\.pyc?$/ && path != "/usr/bin/test" { bad["test path"] = 1 }
@@ -40,13 +58,11 @@ jobs:
               path !~ /\/site-packages\/((botocore|certifi|pip\/_vendor\/certifi)\/cacert|grpc\/_cython\/_credentials\/roots)\.pem$/ {
                 bad["PEM path"] = 1
               }
-            path ~ /\.(db|sqlite3?)(-[^/]+|\.(gz|zip|xz|zst))?$/ &&
-              path !~ /\/site-packages\/portfolio_dashboard\/demo_snapshot\/(core-[0-9a-f]+|analysis\/[a-z0-9_.-]+)\.sqlite\.gz$/ {
+            path ~ /\.(db|sqlite3?)(-[^/]+|\.(gz|zip|xz|zst))?$/ {
                 bad["database path"] = 1
               }
             path ~ /\/site-packages\/portfolio_dashboard\// &&
-              path ~ /\/(snapshots?(\/|$)|manifest\.json$)/ &&
-              path !~ /\/demo_snapshot\/manifest\.json$/ { bad["snapshot path"] = 1 }
+              path ~ /\/(snapshots?(\/|$)|manifest\.json$)/ { bad["snapshot path"] = 1 }
             END {
               for (reason in bad) {
                 print "Unexpected " reason " in the web image file list." > "/dev/stderr"
@@ -54,7 +70,7 @@ jobs:
               }
               exit failed
             }
-          ' "$RUNNER_TEMP/web-files"
+          ' "$RUNNER_TEMP/demo-files" "$RUNNER_TEMP/web-files"
       - name: Missing configuration fails closed
         run: |
           status=0
