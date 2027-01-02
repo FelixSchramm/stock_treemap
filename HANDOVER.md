@@ -1,7 +1,7 @@
 ---
-next_role: WORKER
+next_role: REVIEWER
 current_issue: 677
-current_pr: null
+current_pr: 714
 integration_branch: agents/private-hosting
 issues: [680, 677, 505, 506, 503, 504, 507, 501, 508, 509, 502]
 ---
@@ -17,11 +17,11 @@ Updated after every completed Worker and Reviewer session. Keep it short: settle
 
 ## In progress
 
-- (nothing)
+- Issue **#677** — PR **#714** (`issue-677-neutral-login-texts`, commit `06f4d4b`): product-neutral login defaults and configurable `APP_AUTH_EMPTY_AREA_TEXT`.
 
 ## Next step
 
-- Implement issue **#677** (login page texts of a second product without "Depot") as `WORKER`.
+- Review PR **#714** for issue **#677** as `REVIEWER`. Check that the full GitHub CI suite (including Chromium tests skipped locally) is green before merging.
 
 ## Open questions / decisions taken
 
